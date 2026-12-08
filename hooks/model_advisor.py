@@ -8,7 +8,7 @@ and, when the tier's model or effort differs from the session's, tells the owner
 which one to switch to. A hook can't switch the model; the owner does, with
 /model and /effort.
 
-Tiers (from the slice-loop agent roster in ffxiv-raid-planner): planning,
+The tiers and their keywords are the table in rules/model-tiers.md: planning,
 design and review go to Fable at xhigh; risky or tangled work (debugging,
 migrations, refactors) to Opus at xhigh; implementation to Sonnet at high;
 mechanical sweeps (renames, typos, bumps) to Haiku.
@@ -46,22 +46,29 @@ BLOCK_GAP = 2           # tiers apart before the first prompt is blocked
 MIN_WORDS = 4
 STATE_TTL = 14 * 24 * 3600
 
-# (family, effort, stems). Each stem also matches with -e, -s, -es, -d, -ed or -ing,
-# so a stem drops a verb's final e ("renam" for rename, renamed, renaming).
-# The tier with the most hits wins; a tie goes to the cheaper tier, so a passing
-# "plan" or "review" doesn't escalate a small task.
-TIERS = (
-    ("haiku", None, r"renam|typo|reformat|bump|sort imports|replace all|find all|list all|"
-                    r"mov(?:e|ing) (?:the )?files?"),
-    ("sonnet", "high", r"implement|add|build|fix|writ|creat|wire|hook up|updat|chang|test"),
-    ("opus", "xhigh", r"debug|race|deadlock|leak|concurrency|migrat|refactor|rewrit|"
-                      r"optimi[sz]|performance|flaky|crash|intermittent"),
-    ("fable", "xhigh", r"plan|planning|design|architect|brainstorm|review|audit|assess|"
-                       r"evaluat|compar|trade-?off|strateg(?:y|ies)|investigat|root cause|"
-                       r"why does|how should|should we"),
-)
-PATTERNS = [(family, effort, re.compile(r"\b(?:%s)(?:e|es|s|d|ed|ing)?\b" % rx, re.I))
-            for family, effort, rx in TIERS]
+# The tier table lives in rules/model-tiers.md, beside this hook's folder.
+TIERS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "rules", "model-tiers.md")
+SUFFIX = r"(?:e|es|s|d|ed|ing)?"
+
+
+def keyword_pattern(words):
+    """One regex for a cell of comma-separated keywords. A final e is optional, so
+    "rename" also matches "renaming"; the other inflections come from SUFFIX."""
+    stems = [re.escape(w.strip().lower()[:-1] if w.strip().lower().endswith("e") else w.strip().lower())
+             for w in words.split(",") if w.strip()]
+    return re.compile(r"\b(?:%s)%s\b" % ("|".join(stems), SUFFIX), re.I)
+
+
+def load_tiers(path=TIERS_FILE):
+    """[(family, effort or None, pattern)] from the table rows, cheapest first."""
+    tiers = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) == 4 and cells[0].lower() in FAMILIES and cells[3]:
+                tiers.append((cells[0].lower(), cells[1].lower() or None, keyword_pattern(cells[3])))
+    return tiers
 
 
 def state_dir():
@@ -135,9 +142,10 @@ def settings_effort(settings, model):
 
 
 def classify(prompt):
-    """(family, effort) for the tier with the most keyword hits, or None."""
+    """(family, effort) for the tier with the most keyword hits, or None. A tie goes to
+    the cheaper tier, so a passing "plan" or "review" doesn't escalate a small task."""
     best, best_hits = None, 0
-    for fam, effort, pattern in PATTERNS:
+    for fam, effort, pattern in load_tiers():
         hits = len(pattern.findall(prompt))
         if hits > best_hits:
             best, best_hits = (fam, effort), hits

@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import importlib.util
 import unittest
 
 HOOK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "model_advisor.py")
@@ -180,6 +181,17 @@ class ModelAdvisorTest(unittest.TestCase):
         proc = subprocess.run([sys.executable, HOOK], input="not json", capture_output=True, text=True,
                               env=dict(os.environ, MODEL_ADVISOR_STATE_DIR=os.path.join(self.home, "state")))
         self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, "", ""))
+
+
+class TierTableTest(unittest.TestCase):
+    def test_rules_file_has_one_row_per_family_cheapest_first(self):
+        spec = importlib.util.spec_from_file_location("model_advisor", HOOK)
+        advisor = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(advisor)
+        tiers = advisor.load_tiers()
+        self.assertEqual([t[0] for t in tiers], list(advisor.FAMILIES))
+        self.assertEqual([t[1] for t in tiers], [None, "high", "xhigh", "xhigh"])
+        self.assertTrue(tiers[0][2].search("renaming the module"))
 
 
 if __name__ == "__main__":
