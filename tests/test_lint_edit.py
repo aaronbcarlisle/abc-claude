@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Tests for lint_edit.py: after an Edit or Write it runs the repo's linter on the
-edited file and feeds findings back, and stays quiet when the repo has no linter
-config or the tool isn't installed.
+edited file and feeds back findings on the lines that changed, and stays quiet
+when the repo has no linter config or the tool isn't installed.
 
     python -m unittest discover -s tests
 """
@@ -19,18 +19,17 @@ from stubs import git, git_env, install_stub  # noqa: E402
 
 HOOK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "lint_edit.py")
 
-# A fake linter: prints a finding and fails when the file contains "BAD", and
-# records its arguments so tests can check what was run.
+# A fake linter: reports every line containing "BAD" in the style of ruff's
+# concise output and clang-tidy, always exits 0, and logs its arguments.
 FAKE_LINTER = """\
 import os, sys
 with open(os.environ["LINT_LOG"], "a", encoding="utf-8") as log:
     log.write(" ".join(sys.argv[1:]) + "\\n")
 path = sys.argv[-1]
 with open(path, encoding="utf-8") as f:
-    bad = "BAD" in f.read()
-if bad:
-    print("%s:1:1: warning: BLE001 blind except" % path)
-sys.exit(int(bad and os.environ.get("LINT_EXIT_ON_FINDING", "1") == "1"))
+    for n, line in enumerate(f, 1):
+        if "BAD" in line:
+            print("%s:%d:1: warning: BLE001 blind except" % (path, n))
 """
 
 
@@ -59,10 +58,14 @@ class LintEditTest(unittest.TestCase):
             f.write(text)
         return path
 
-    def run_hook(self, path, **env):
+    def commit_all(self):
+        git(self.repo, self.env, "add", "-A")
+        git(self.repo, self.env, "commit", "-q", "-m", "base")
+
+    def run_hook(self, path):
         payload = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": path}})
         proc = subprocess.run([sys.executable, HOOK], input=payload, capture_output=True, encoding="utf-8",
-                              timeout=60, env=dict(self.env, **env))
+                              timeout=60, env=self.env)
         return proc.returncode, proc.stderr
 
     def ran(self):
@@ -71,19 +74,35 @@ class LintEditTest(unittest.TestCase):
         with open(self.log, encoding="utf-8") as f:
             return f.read().splitlines()
 
-    def test_ruff_finding_is_fed_back(self):
+    def test_ruff_finding_in_a_new_file_is_fed_back(self):
         self.put("pyproject.toml", "[tool.ruff.lint]\nextend-select = [\"BLE\"]\n")
-        path = self.put("pkg/a.py", "BAD\n")
+        code, err = self.run_hook(self.put("pkg/a.py", "x = 1\nBAD\n"))
+        self.assertEqual(code, 2)
+        self.assertIn("a.py:2:1", err)
+        self.assertIn("--force-exclude", self.ran()[0])
+
+    def test_only_findings_on_changed_lines_are_fed_back(self):
+        self.put("ruff.toml", "")
+        path = self.put("a.py", "BAD old\nx = 1\n")
+        self.commit_all()
+        self.put("a.py", "BAD old\nx = 1\nBAD new\n")
         code, err = self.run_hook(path)
         self.assertEqual(code, 2)
-        self.assertIn("BLE001", err)
-        self.assertIn("a.py", err)
+        self.assertIn("a.py:3:1", err)
+        self.assertNotIn("a.py:1:1", err)
 
-    def test_clean_python_file_passes(self):
+    def test_old_findings_alone_pass(self):
         self.put("ruff.toml", "")
-        code, err = self.run_hook(self.put("a.py", "x = 1\n"))
-        self.assertEqual((code, err), (0, ""))
+        path = self.put("a.py", "BAD old\nx = 1\n")
+        self.commit_all()
+        self.put("a.py", "BAD old\nx = 2\n")
+        self.assertEqual(self.run_hook(path), (0, ""))
         self.assertEqual(len(self.ran()), 1)
+
+    def test_ruff_config_in_a_subfolder_is_found(self):
+        self.put("backend/pyproject.toml", "[tool.ruff]\nline-length = 100\n")
+        code, _ = self.run_hook(self.put("backend/app/a.py", "BAD\n"))
+        self.assertEqual(code, 2)
 
     def test_python_repo_without_ruff_config_is_skipped(self):
         self.put("pyproject.toml", "[project]\nname = \"x\"\n")
@@ -91,20 +110,19 @@ class LintEditTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.ran(), [])
 
-    def test_clang_tidy_warning_is_fed_back_even_with_exit_0(self):
+    def test_clang_tidy_warning_is_fed_back(self):
         self.put(".clang-tidy", "Checks: performance-*\n")
         self.put("build/compile_commands.json", "[]\n")
-        path = self.put("Source/a.cpp", "BAD\n")
-        code, err = self.run_hook(path, LINT_EXIT_ON_FINDING="0")
+        code, err = self.run_hook(self.put("Source/a.cpp", "BAD\n"))
         self.assertEqual(code, 2)
         self.assertIn("warning:", err)
-        self.assertIn("-p %s" % os.path.join(os.path.realpath(self.repo), "build"),
-                      self.ran()[0].replace(self.repo, os.path.realpath(self.repo)))
+        self.assertIn(os.path.join("repo", "build"), self.ran()[0])
 
-    def test_cpp_without_compile_database_is_skipped(self):
+    def test_headers_and_repos_without_compile_database_are_skipped(self):
         self.put(".clang-tidy", "Checks: performance-*\n")
-        code, _ = self.run_hook(self.put("a.h", "BAD\n"))
-        self.assertEqual(code, 0)
+        self.assertEqual(self.run_hook(self.put("a.cpp", "BAD\n"))[0], 0)
+        self.put("compile_commands.json", "[]\n")
+        self.assertEqual(self.run_hook(self.put("a.h", "BAD\n"))[0], 0)
         self.assertEqual(self.ran(), [])
 
     def test_other_file_types_are_skipped(self):
