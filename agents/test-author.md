@@ -23,7 +23,7 @@ Don't read the implementation bodies of the code under test, and don't mirror an
 
 ## Write
 1. At least one failing test per acceptance criterion.
-2. Hostile cases for each defect class that applies to this task. List the classes you skipped, with the reason.
+2. At most three hostile cases, for the defect classes that carry the most risk in this task. List the classes you skipped, with the reason. Never require a seam, injection point or wrapper that the production code would not otherwise need: test through the task's public interface.
    - escaping and literal characters: quotes, backslashes, `\u` sequences, `$`, `%`, ellipses
    - CRLF versus LF, in input and output
    - focus and key leaks between overlays (UI only)

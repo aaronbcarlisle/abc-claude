@@ -23,9 +23,10 @@ Go through every item and mark it PASS, FIXED or N/A in your report. Don't repor
 6. **UI input**, if you touched UI: shortcuts are platform-aware (no hardcoded Ctrl or Cmd strings), and overlays, popups and find bars consume the keys and focus they handle and restore focus on close, so nothing leaks to the parent.
 7. **Argument lists** in scripts are built as one explicit array. In PowerShell a one-element array assigned from an `if` or a pipeline collapses to a string, and splatting a string passes it one character at a time.
 8. **Diff review:** `git diff` shows only this task's changes: no debug output, commented-out code, stray files or secrets. If you committed, `git log -1 --format=%B` shows no AI attribution.
+9. **Shape:** the diff is the smallest that passes the gate. No new class, interface or wrapper used in only one place; no new try/except or catch that the task doesn't call for; no comment longer than two lines or citing a plan, task or requirement id.
 
 ## Report
 - What changed and why (3–6 lines), and the files touched
 - Gate commands with their results
-- Self-check items 1–8, each PASS, FIXED or N/A
+- Self-check items 1–9, each PASS, FIXED or N/A
 - Commit SHA if you committed, plus open questions or risks
