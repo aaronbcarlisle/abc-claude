@@ -15,7 +15,8 @@ mechanical sweeps (renames, typos, bumps) to Haiku.
 
 How it speaks:
 - Block: only on the session's first prompt, and only when the suggested model
-  is two or more tiers from the current one, and at most once per session.
+  is two or more tiers from the current one on at least two keyword hits, and
+  at most once per session.
   The block message names the switch; resending the prompt lets it through on
   the current model.
 - Note: otherwise, a one-line systemMessage, once per session for each
@@ -28,8 +29,8 @@ UserPromptSubmit input carries no model, so the model comes from SessionStart's
 the level the last Stop saw (cleared by a model switch), $CLAUDE_EFFORT, else
 the settings file.
 
-Silent in subagents, in autopilot runs (CLAUDE_AUTOPILOT), for slash commands
-and very short prompts, when MODEL_ADVISOR=off, and on any error. State lives
+Silent in subagents, in autopilot runs (CLAUDE_AUTOPILOT=1), for slash commands
+and very short prompts (which don't count toward the first prompt), when MODEL_ADVISOR=off, and on any error. State lives
 in ~/.claude/state/model-advisor/ (override with MODEL_ADVISOR_STATE_DIR).
 
 Tests: python -m unittest discover -s tests (from the repo root)
@@ -43,6 +44,7 @@ import time
 
 FAMILIES = ("haiku", "sonnet", "opus", "fable")   # cheapest to strongest
 BLOCK_GAP = 2           # tiers apart before the first prompt is blocked
+BLOCK_HITS = 2          # keyword hits needed to block; one stray word only earns a note
 MIN_WORDS = 4
 STATE_TTL = 14 * 24 * 3600
 
@@ -54,9 +56,16 @@ SUFFIX = r"(?:e|es|s|d|ed|ing)?"
 
 def keyword_pattern(words):
     """One regex for a cell of comma-separated keywords. A final e is optional, so
-    "rename" also matches "renaming"; the other inflections come from SUFFIX."""
-    stems = [re.escape(w.strip().lower()[:-1] if w.strip().lower().endswith("e") else w.strip().lower())
-             for w in words.split(",") if w.strip()]
+    "rename" also matches "renaming", and a final consonant may double, so "debug"
+    matches "debugging"; the other inflections come from SUFFIX."""
+    stems = []
+    for word in (w.strip().lower() for w in words.split(",") if w.strip()):
+        if word.endswith("e"):
+            stems.append(re.escape(word[:-1]))
+        elif word[-1] not in "aeiouy":
+            stems.append("%s%s?" % (re.escape(word), re.escape(word[-1])))
+        else:
+            stems.append(re.escape(word))
     return re.compile(r"\b(?:%s)%s\b" % ("|".join(stems), SUFFIX), re.I)
 
 
@@ -142,13 +151,13 @@ def settings_effort(settings, model):
 
 
 def classify(prompt):
-    """(family, effort) for the tier with the most keyword hits, or None. A tie goes to
-    the cheaper tier, so a passing "plan" or "review" doesn't escalate a small task."""
-    best, best_hits = None, 0
+    """(family, effort, hits) for the tier with the most keyword hits, or None. A tie goes
+    to the cheaper tier, so a passing "plan" or "review" doesn't escalate a small task."""
+    best = None
     for fam, effort, pattern in load_tiers():
         hits = len(pattern.findall(prompt))
-        if hits > best_hits:
-            best, best_hits = (fam, effort), hits
+        if hits > (best[2] if best else 0):
+            best = (fam, effort, hits)
     return best
 
 
@@ -161,15 +170,15 @@ def current(data, state, settings):
 
 def advise(data, state):
     prompt = (data.get("prompt") or "").strip()
-    state["prompts"] = state.get("prompts", 0) + 1
     if prompt.startswith("/") or len(prompt.split()) < MIN_WORDS:
         return None
+    state["prompts"] = state.get("prompts", 0) + 1
     suggestion = classify(prompt)
     model, effort = current(data, state, user_settings())
     have = family(model)
     if not suggestion or not have:
         return None
-    want, want_effort = suggestion
+    want, want_effort, hits = suggestion
     model_differs = want != have
     effort_differs = bool(want_effort and effort and want_effort != effort)
     if not model_differs and not effort_differs:
@@ -189,7 +198,7 @@ def advise(data, state):
         return None
     noted.append(target)
     gap = abs(FAMILIES.index(want) - FAMILIES.index(have))
-    if state["prompts"] == 1 and gap >= BLOCK_GAP and not state.get("blocked"):
+    if state["prompts"] == 1 and gap >= BLOCK_GAP and hits >= BLOCK_HITS and not state.get("blocked"):
         state["blocked"] = True
         state["prompts"] = 0   # the resend is still the session's first prompt
         return {"decision": "block", "reason": (
@@ -200,7 +209,7 @@ def advise(data, state):
 
 
 def main():
-    if os.environ.get("MODEL_ADVISOR", "").lower() == "off" or os.environ.get("CLAUDE_AUTOPILOT"):
+    if os.environ.get("MODEL_ADVISOR", "").lower() == "off" or os.environ.get("CLAUDE_AUTOPILOT") == "1":
         return
     data = json.loads(sys.stdin.buffer.read())
     session = data.get("session_id")

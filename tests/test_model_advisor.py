@@ -18,7 +18,7 @@ HOOK = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
 
 PLAN = "Plan the design for the new export pipeline and review the trade-offs"
 IMPLEMENT = "Implement the export button and add a test for it"
-RENAME = "Rename the helper module to export_utils everywhere"
+RENAME = "Rename the helper module and bump the version everywhere"
 
 
 class ModelAdvisorTest(unittest.TestCase):
@@ -111,7 +111,7 @@ class ModelAdvisorTest(unittest.TestCase):
     def test_effort_seen_at_stop_is_used(self):
         self.start(model="claude-fable-5-2")
         self.run_hook("Stop", effort={"level": "xhigh"})
-        self.assertIsNone(self.prompt("/clear"))  # counted, not advised
+        self.assertIsNone(self.prompt("/clear"))  # skipped, not advised
         self.assertIsNone(self.prompt(PLAN))
 
     def test_falls_back_to_settings_without_a_session_start(self):
@@ -181,6 +181,22 @@ class ModelAdvisorTest(unittest.TestCase):
         proc = subprocess.run([sys.executable, HOOK], input="not json", capture_output=True, text=True,
                               env=dict(os.environ, MODEL_ADVISOR_STATE_DIR=os.path.join(self.home, "state")))
         self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, "", ""))
+
+    def test_one_stray_keyword_only_earns_a_note(self):
+        self.start(model="claude-haiku-5-5")
+        out = self.prompt("Can you look over the design of this function")
+        self.assertNotIn("decision", out)
+
+    def test_skipped_prompts_do_not_use_up_the_first_prompt(self):
+        self.start(model="claude-haiku-5-5")
+        self.assertIsNone(self.prompt("hi"))
+        self.assertIsNone(self.prompt("/status"))
+        self.assertEqual(self.prompt(PLAN)["decision"], "block")
+
+    def test_doubled_consonants_match(self):
+        self.start(model="claude-haiku-5-5")
+        out = self.prompt("Help me with debugging the hang, I debugged it twice already")
+        self.assertIn("/model opus", out["reason"])
 
 
 class TierTableTest(unittest.TestCase):
