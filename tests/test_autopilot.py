@@ -125,7 +125,7 @@ class AutopilotTest(unittest.TestCase):
         self.autopilot()
         call = self.calls()[0]
         sid = self.assertSessionId(call)
-        self.assertEqual(call["argv"], ["-p", "/resume autopilot", "--permission-mode", "auto",
+        self.assertEqual(call["argv"], ["-p", "/pickup autopilot", "--permission-mode", "auto",
                                         "--model", "opus", "--max-turns", "200", "--max-budget-usd", "25.00",
                                         "--output-format", "stream-json", "--verbose", "--session-id", sid])
         self.assertEqual(call["autopilot"], "1")

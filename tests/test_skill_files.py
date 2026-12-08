@@ -801,9 +801,9 @@ class AutopilotSkillsTest(unittest.TestCase):
         self.assertIn("nothing else on the line", text)
         self.assertIn("owner gate:", text)
 
-    def test_resume_has_a_headless_autopilot_mode(self):
-        self.assertIn("autopilot", frontmatter(skill("resume")).get("argument-hint", ""))
-        text = body(skill("resume"))
+    def test_pickup_has_a_headless_autopilot_mode(self):
+        self.assertIn("autopilot", frontmatter(skill("pickup")).get("argument-hint", ""))
+        text = body(skill("pickup"))
         self.assertIn("never stop to ask", text)
         self.assertIn("`Autopilot: owner`", text)
         self.assertIn("Autopilot: done", text)

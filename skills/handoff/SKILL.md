@@ -56,9 +56,9 @@ Whole-file rewrite, sections in this order:
 ### 3. Continuation prompt
 A single fenced block:
 
-    /resume <next task, its acceptance criteria, and any concrete numbers, thresholds, file paths or device IDs it must hit>
+    /pickup <next task, its acceptance criteria, and any concrete numbers, thresholds, file paths or device IDs it must hit>
 
-The text after `/resume` is what earns its keep: without it the next session has to re-derive the target from the document. If the next step has no measurable target, say what "done" looks like instead. Never leave it empty.
+The text after `/pickup` is what earns its keep: without it the next session has to re-derive the target from the document. If the next step has no measurable target, say what "done" looks like instead. Never leave it empty.
 
 ### 4. Output
 Print the file path, then the continuation prompt in its own copy-paste block.

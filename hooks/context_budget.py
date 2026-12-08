@@ -32,7 +32,7 @@ STATE_TTL = 14 * 24 * 3600    # prune state files older than this
 MESSAGE = (
     "Context is at {tokens} tokens. Finish the task in progress, let running "
     "subagents return and pass review, run /handoff, then tell the owner to /clear "
-    "and paste the /resume prompt. Don't start a new task first."
+    "and paste the /pickup prompt. Don't start a new task first."
 )
 
 

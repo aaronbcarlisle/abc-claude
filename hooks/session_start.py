@@ -7,7 +7,7 @@ compaction, so a fresh or compacted session sees the open work before it does
 anything else. Prints a one-line header, the first HEAD_LINES lines (capped at
 MAX_CHARS) and the last LOG_LINES entries of `## Progress Log`, which
 `/handoff log` appends at the end of the file and which are newer than the
-body. /resume reads the rest.
+body. /pickup reads the rest.
 
 The project is $CLAUDE_PROJECT_DIR, else the hook input's `cwd`. Silent when
 there's no handoff, and on any error. Always exits 0.
@@ -60,7 +60,7 @@ def main():
         branch = subprocess.run(["git", "branch", "--show-current"], cwd=root, capture_output=True,
                                 encoding="utf-8", errors="replace", timeout=10).stdout.strip() or "?"
         head = "\n".join(lines[:HEAD_LINES])[:MAX_CHARS]
-        more = " (%d more lines; /resume reads it all)" % (len(lines) - HEAD_LINES) if len(lines) > HEAD_LINES else ""
+        more = " (%d more lines; /pickup reads it all)" % (len(lines) - HEAD_LINES) if len(lines) > HEAD_LINES else ""
         tail = progress_tail(lines)
         out = "SESSION_HANDOFF.md (updated %.0f h ago; current branch: %s)%s:\n%s\n" % (age_h, branch, more, head)
         if tail:

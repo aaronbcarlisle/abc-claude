@@ -19,7 +19,7 @@
 - For plan tasks that add or change behaviour, dispatch `test-author` before the implementer and pass its test files to the implementer as locked. Skip it for docs, config, pure refactors and glue (UI wiring, plumbing between existing parts): use it where the logic needs a contract, such as parsers, state machines and data transforms. A repo's own agents, and a repo skill that defines its implementation loop, take precedence.
 - One session per checkout. Parallel work in the same repo goes in its own worktree, never the checkout another session is using.
 - After loading a skill, keep executing it in the same turn; never reply "No response requested".
-- Resume with `/resume`; `hooks/session_start.py` prints the head of a project's `SESSION_HANDOFF.md` at every session start, resume and compaction. In multi-task runs, `/handoff log` after each task passes review; `/handoff` before the session ends or when usage or context runs low.
+- Pick up with `/pickup`; `hooks/session_start.py` prints the head of a project's `SESSION_HANDOFF.md` at every session start, resume and compaction. In multi-task runs, `/handoff log` after each task passes review; `/handoff` before the session ends or when usage or context runs low.
 
 # Compact instructions
 
