@@ -7,4 +7,5 @@
 - No validation or null checks for values the caller or the type system already guarantees.
 - Comments say why, not what, in one line where possible. Never cite plan, spec, phase, task or requirement ids in code or comments; they go in the commit message.
 - Match the surrounding code's idiom, naming and comment density. Change only the lines the task needs.
+- Style precedence: the repo's linter and formatter config, then the surrounding code, then the language default named in the language rules (PEP 8, Epic's coding standard).
 - When a simpler design means pushing back on a plan, a spec or a review comment, say so instead of complying.
