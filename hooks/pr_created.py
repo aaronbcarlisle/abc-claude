@@ -3,21 +3,21 @@
 PR-created hook (PostToolUse; `if: Bash(gh pr create *)` and `PowerShell(gh pr create *)`).
 
 After a session opens a non-draft PR, tells Claude to carry straight on into
-the ship loop: pr-review-loop with `ship #N`, which reviews, fixes and merges
+the land loop: pr-review-loop with `land #N`, which reviews, fixes and merges
 it. The PR is the first PR URL on the command's stdout. Silent when:
 - there's no PR URL there;
 - the command asked for a draft (`--draft`, `-d`, or `--draft=<v>` with a true
   value such as `true` or `1`; `--draft=false` is a ready PR);
 - it runs inside a subagent (`agent_id`);
-- CLAUDE_SHIP_DISABLE=1 is set;
-- the session is already inside /ship: a marker file named after the
-  session_id in ~/.claude/state/ship/, under an hour old. /ship hands off
+- CLAUDE_LAND_DISABLE=1 is set;
+- the session is already inside /land: a marker file named after the
+  session_id in ~/.claude/state/land/, under an hour old. /land hands off
   itself, so the hook consumes the marker instead: it deletes that one file
   (best effort) and stays quiet, and the session's next PR hands off again.
-  /ship can't pre-approve that rm (allowed-tools substitutes no session ID),
+  /land can't pre-approve that rm (allowed-tools substitutes no session ID),
   so the hook does it. Only a session_id made of letters, digits, `_` and
   `-` is ever looked up or deleted, and only inside the marker directory.
-CLAUDE_SHIP_STATE_DIR overrides the marker directory. Silent on any error, so
+CLAUDE_LAND_STATE_DIR overrides the marker directory. Silent on any error, so
 it never blocks a tool call.
 
 Tests: python -m unittest discover -s tests (from the repo root)
@@ -35,12 +35,12 @@ SESSION_ID = re.compile(r"^[\w-]+$")
 SEPARATORS = "&|;()\n"  # an unquoted newline ends a command like `;` does
 DRAFT_TRUE = ("1", "t", "T", "TRUE", "true", "True")  # strconv.ParseBool's true values
 MARKER_TTL = 3600
-MESSAGE = "PR #{n} opened ({url}). Continue in this turn: invoke the pr-review-loop skill with `ship #{n}`."
+MESSAGE = "PR #{n} opened ({url}). Continue in this turn: invoke the pr-review-loop skill with `land #{n}`."
 
 
 def state_dir():
-    return os.environ.get("CLAUDE_SHIP_STATE_DIR") or os.path.join(
-        os.path.expanduser("~"), ".claude", "state", "ship")
+    return os.environ.get("CLAUDE_LAND_STATE_DIR") or os.path.join(
+        os.path.expanduser("~"), ".claude", "state", "land")
 
 
 def split_words(command):
@@ -112,7 +112,7 @@ def output(response):
     return response if isinstance(response, str) else json.dumps(response)
 
 
-def in_ship(session):
+def in_land(session):
     if not SESSION_ID.fullmatch(session):
         return False
     try:
@@ -123,7 +123,7 @@ def in_ship(session):
 
 def main():
     data = json.loads(sys.stdin.buffer.read())
-    if data.get("agent_id") or os.environ.get("CLAUDE_SHIP_DISABLE") == "1":
+    if data.get("agent_id") or os.environ.get("CLAUDE_LAND_DISABLE") == "1":
         return
     command = (data.get("tool_input") or {}).get("command") or ""
     if not GH_PR_CREATE.search(command) or is_draft(command):
@@ -132,9 +132,9 @@ def main():
     if not url:
         return
     session = data.get("session_id") or ""
-    if in_ship(session):
+    if in_land(session):
         try:
-            os.remove(os.path.join(state_dir(), session))  # in_ship validated the session ID
+            os.remove(os.path.join(state_dir(), session))  # in_land validated the session ID
         except OSError:
             pass
         return
