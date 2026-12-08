@@ -61,12 +61,16 @@ class ModelAdvisorTest(unittest.TestCase):
         self.assertIn("/model fable then /effort xhigh", out["reason"])
         self.assertIn("session is on haiku", out["reason"])
 
-    def test_resending_the_same_prompt_goes_through(self):
+    def test_resending_goes_through_without_a_second_warning(self):
         self.start(model="claude-haiku-5-5")
         self.assertEqual(self.prompt(PLAN)["decision"], "block")
-        out = self.prompt(PLAN)
-        self.assertNotIn("decision", out)
-        self.assertIn("fable at xhigh", out["systemMessage"])
+        self.assertIsNone(self.prompt(PLAN))
+
+    def test_only_one_block_per_session(self):
+        self.start(model="claude-haiku-5-5")
+        self.assertEqual(self.prompt(PLAN)["decision"], "block")
+        out = self.prompt("Implement the export button and add a test for it")
+        self.assertNotIn("decision", out or {})
 
     def test_one_tier_off_is_a_note_not_a_block(self):
         self.start()
@@ -120,10 +124,41 @@ class ModelAdvisorTest(unittest.TestCase):
         self.assertIn("/model haiku", out["reason"])
         self.assertNotIn("/effort", out["reason"])
 
-    def test_stronger_tier_wins_a_tie(self):
+    def test_most_hits_wins(self):
         self.start(model="claude-sonnet-5-5")
-        out = self.prompt("Fix the race in the upload queue worker")
+        out = self.prompt("Fix the race and the deadlock in the upload queue worker")
         self.assertIn("opus at xhigh", out["systemMessage"])
+
+    def test_cheaper_tier_wins_a_tie(self):
+        self.start(model="claude-haiku-5-5")
+        self.assertIsNone(self.prompt("Fix the typo in the plan doc"))
+
+    def test_inflected_words_match(self):
+        self.start(model="claude-fable-5-2")
+        out = self.prompt("Renaming the helpers and the renamed modules everywhere")
+        self.assertIn("/model haiku", out["reason"])
+
+    def test_no_effort_step_when_already_at_that_level(self):
+        self.start(model="claude-opus-5-5")
+        out = self.prompt(IMPLEMENT, effort={"level": "high"})
+        self.assertIn("(/model sonnet).", out["systemMessage"])
+
+    def test_effort_seen_at_stop_beats_the_launch_environment(self):
+        self.start(model="claude-fable-5-2")
+        self.run_hook("Stop", effort={"level": "xhigh"})
+        self.assertIsNone(self.prompt(PLAN, env={"CLAUDE_EFFORT": "medium"}))
+
+    def test_model_switch_drops_the_old_models_effort(self):
+        self.settings({"modelSettings": {"claude-sonnet-5-5": {"effortLevel": "high"}}})
+        self.start(model="claude-opus-5-5")
+        self.run_hook("Stop", effort={"level": "xhigh"})
+        self.run_hook("PostModelSwitch", to_model="claude-sonnet-5-5")
+        self.assertIsNone(self.prompt(IMPLEMENT))
+
+    def test_alias_takes_the_newest_versions_effort(self):
+        self.settings({"model": "opus", "modelSettings": {
+            "claude-opus-5-9": {"effortLevel": "medium"}, "claude-opus-5-10": {"effortLevel": "low"}}})
+        self.assertIn("than opus at low", self.prompt(PLAN)["systemMessage"])
 
     def test_silent_cases(self):
         self.start(model="claude-haiku-5-5")

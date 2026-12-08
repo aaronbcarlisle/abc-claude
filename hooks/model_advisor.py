@@ -15,9 +15,9 @@ mechanical sweeps (renames, typos, bumps) to Haiku.
 
 How it speaks:
 - Block: only on the session's first prompt, and only when the suggested model
-  is two or more tiers from the current one. The block message names the
-  switch; resending the same prompt unchanged lets it through on the current
-  model.
+  is two or more tiers from the current one, and at most once per session.
+  The block message names the switch; resending the prompt lets it through on
+  the current model.
 - Note: otherwise, a one-line systemMessage, once per session for each
   suggestion. Switching mid-session re-sends the whole context to the new
   model, so later prompts never block.
@@ -25,7 +25,8 @@ How it speaks:
 UserPromptSubmit input carries no model, so the model comes from SessionStart's
 `model` and PostModelSwitch's `to_model`, kept in a per-session state file, else
 `model` in ~/.claude/settings.json. Effort comes from the input's `effort`,
-$CLAUDE_EFFORT, the level the last Stop saw, else the settings file.
+the level the last Stop saw (cleared by a model switch), $CLAUDE_EFFORT, else
+the settings file.
 
 Silent in subagents, in autopilot runs (CLAUDE_AUTOPILOT), for slash commands
 and very short prompts, when MODEL_ADVISOR=off, and on any error. State lives
@@ -34,7 +35,6 @@ in ~/.claude/state/model-advisor/ (override with MODEL_ADVISOR_STATE_DIR).
 Tests: python -m unittest discover -s tests (from the repo root)
 """
 
-import hashlib
 import json
 import os
 import re
@@ -42,23 +42,26 @@ import sys
 import time
 
 FAMILIES = ("haiku", "sonnet", "opus", "fable")   # cheapest to strongest
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
 BLOCK_GAP = 2           # tiers apart before the first prompt is blocked
 MIN_WORDS = 4
 STATE_TTL = 14 * 24 * 3600
 
-# (family, effort, pattern). On a tie in match count the later, stronger tier wins.
+# (family, effort, stems). Each stem also matches with -e, -s, -es, -d, -ed or -ing,
+# so a stem drops a verb's final e ("renam" for rename, renamed, renaming).
+# The tier with the most hits wins; a tie goes to the cheaper tier, so a passing
+# "plan" or "review" doesn't escalate a small task.
 TIERS = (
-    ("haiku", None, r"rename|typos?|reformat|bump|sort imports|replace all|find all|list all|"
-                    r"move (?:the )?files?"),
-    ("sonnet", "high", r"implement|add|build|fix|write|create|wire|hook up|update|change|tests?"),
-    ("opus", "xhigh", r"debug|race|deadlock|leak|concurrency|migrat\w*|refactor\w*|rewrite|port|"
-                      r"optimi[sz]e|performance|flaky|crash\w*|intermittent"),
-    ("fable", "xhigh", r"plan|planning|design|architect\w*|brainstorm|spec|review|audit|assess|"
-                       r"evaluate|compare|trade-?offs?|strategy|investigate|root cause|"
-                       r"why does|how should|should we|approach"),
+    ("haiku", None, r"renam|typo|reformat|bump|sort imports|replace all|find all|list all|"
+                    r"mov(?:e|ing) (?:the )?files?"),
+    ("sonnet", "high", r"implement|add|build|fix|writ|creat|wire|hook up|updat|chang|test"),
+    ("opus", "xhigh", r"debug|race|deadlock|leak|concurrency|migrat|refactor|rewrit|"
+                      r"optimi[sz]|performance|flaky|crash|intermittent"),
+    ("fable", "xhigh", r"plan|planning|design|architect|brainstorm|review|audit|assess|"
+                       r"evaluat|compar|trade-?off|strateg(?:y|ies)|investigat|root cause|"
+                       r"why does|how should|should we"),
 )
-PATTERNS = [(family, effort, re.compile(r"\b(?:%s)\b" % rx, re.I)) for family, effort, rx in TIERS]
+PATTERNS = [(family, effort, re.compile(r"\b(?:%s)(?:e|es|s|d|ed|ing)?\b" % rx, re.I))
+            for family, effort, rx in TIERS]
 
 
 def state_dir():
@@ -79,9 +82,13 @@ def load_state(session):
 
 
 def save_state(session, state):
+    """Write a temp file and rename it over the state, so a concurrent read never sees half."""
     os.makedirs(state_dir(), exist_ok=True)
-    with open(state_path(session), "w", encoding="utf-8") as f:
+    path = state_path(session)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f)
+    os.replace(tmp, path)
 
 
 def prune():
@@ -104,6 +111,10 @@ def user_settings():
         return {}
 
 
+def version(model_id):
+    return tuple(int(n) for n in re.findall(r"\d+", model_id))
+
+
 def family(model):
     model = (model or "").lower()
     return next((f for f in FAMILIES if f in model), None)
@@ -115,7 +126,7 @@ def settings_effort(settings, model):
     per_model = settings.get("modelSettings") or {}
     keys = sorted((k for k in per_model if model and k in model), key=len, reverse=True)
     if not keys and family(model):
-        keys = sorted((k for k in per_model if family(k) == family(model)), reverse=True)
+        keys = sorted((k for k in per_model if family(k) == family(model)), key=version, reverse=True)
     for key in keys:
         level = (per_model[key] or {}).get("effortLevel")
         if level:
@@ -128,15 +139,15 @@ def classify(prompt):
     best, best_hits = None, 0
     for fam, effort, pattern in PATTERNS:
         hits = len(pattern.findall(prompt))
-        if hits and hits >= best_hits:
+        if hits > best_hits:
             best, best_hits = (fam, effort), hits
     return best
 
 
 def current(data, state, settings):
     model = state.get("model") or os.environ.get("ANTHROPIC_MODEL") or settings.get("model")
-    effort = ((data.get("effort") or {}).get("level") or os.environ.get("CLAUDE_EFFORT")
-              or state.get("effort") or settings_effort(settings, model))
+    effort = ((data.get("effort") or {}).get("level") or state.get("effort")
+              or os.environ.get("CLAUDE_EFFORT") or settings_effort(settings, model))
     return model, effort
 
 
@@ -159,26 +170,24 @@ def advise(data, state):
     steps = []
     if model_differs:
         steps.append(f"/model {want}")
-    if want_effort:
+    if want_effort and want_effort != effort:
         steps.append(f"/effort {want_effort}")
     now = f"{have}" + (f" at {effort}" if effort else "")
     target = f"{want}" + (f" at {want_effort}" if want_effort else "")
     switch = " then ".join(steps)
 
-    digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-    gap = abs(FAMILIES.index(want) - FAMILIES.index(have))
-    if state["prompts"] == 1 and gap >= BLOCK_GAP and state.get("blocked") != digest:
-        state["blocked"] = digest
-        state["prompts"] = 0   # the resend is still the session's first prompt
-        return {"decision": "block", "reason": (
-            f"Model advisor: this looks like {target} work, and the session is on {now}. "
-            f"Run {switch}, then resend the prompt (Up arrow). "
-            f"Resend it unchanged to stay on {have}.")}
-
     noted = state.setdefault("noted", [])
     if target in noted:
         return None
     noted.append(target)
+    gap = abs(FAMILIES.index(want) - FAMILIES.index(have))
+    if state["prompts"] == 1 and gap >= BLOCK_GAP and not state.get("blocked"):
+        state["blocked"] = True
+        state["prompts"] = 0   # the resend is still the session's first prompt
+        return {"decision": "block", "reason": (
+            f"Model advisor: this looks like {target} work, and the session is on {now}. "
+            f"Run {switch}, then resend the prompt (Up arrow). "
+            f"Resend it as is to stay on {have}.")}
     return {"systemMessage": f"Model advisor: {target} may suit this better than {now} ({switch})."}
 
 
@@ -200,6 +209,7 @@ def main():
     elif event == "PostModelSwitch":
         if data.get("to_model"):
             state["model"] = data["to_model"]
+            state.pop("effort", None)   # the new model's own effort applies until the next Stop
     elif event == "Stop":
         level = (data.get("effort") or {}).get("level")
         if not level or level == state.get("effort"):
