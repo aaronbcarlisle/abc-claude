@@ -39,6 +39,33 @@
             "type": "command",
             "command": "python \"$HOME/.claude/hooks/session_start.py\"",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "python \"$HOME/.claude/hooks/model_advisor.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"$HOME/.claude/hooks/model_advisor.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostModelSwitch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"$HOME/.claude/hooks/model_advisor.py\"",
+            "timeout": 10
           }
         ]
       }
@@ -99,6 +126,11 @@
           {
             "type": "command",
             "command": "python \"$HOME/.claude/hooks/stop_guard.py\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "python \"$HOME/.claude/hooks/model_advisor.py\"",
             "timeout": 10
           }
         ]

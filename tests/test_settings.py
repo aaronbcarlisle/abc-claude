@@ -42,6 +42,11 @@ class SettingsTest(unittest.TestCase):
         commands = [h["command"] for _, h in self.handlers("Stop")]
         self.assertTrue(any("stop_guard.py" in c for c in commands), commands)
 
+    def test_model_advisor_tracks_the_model_and_advises_on_prompts(self):
+        for event in ("SessionStart", "PostModelSwitch", "Stop", "UserPromptSubmit"):
+            commands = [h["command"] for _, h in self.handlers(event)]
+            self.assertTrue(any("model_advisor.py" in c for c in commands), event)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
