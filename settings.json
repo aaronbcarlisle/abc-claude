@@ -72,6 +72,11 @@
             "type": "command",
             "command": "python \"$HOME/.claude/hooks/line_endings.py\"",
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "python \"$HOME/.claude/hooks/lint_edit.py\"",
+            "timeout": 120
           }
         ]
       },
@@ -112,7 +117,10 @@
   },
   "enabledPlugins": {
     "superpowers@claude-plugins-official": true,
-    "chrome-devtools-mcp@claude-plugins-official": true
+    "chrome-devtools-mcp@claude-plugins-official": true,
+    "pyright-lsp@claude-plugins-official": true,
+    "clangd-lsp@claude-plugins-official": true,
+    "csharp-lsp@claude-plugins-official": true
   },
   "modelSettings": {
     "claude-opus-5": {

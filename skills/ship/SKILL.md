@@ -1,6 +1,6 @@
 ---
 name: ship
-description: Ship the current branch - run the gates and one /code-review --fix, open a non-draft PR, then hand off to pr-review-loop in ship mode, which addresses review feedback and squash-merges. Use when a branch's work is done and should become a merged PR.
+description: Ship the current branch - run the gates, /simplify and one /code-review --fix, open a non-draft PR, then hand off to pr-review-loop in ship mode, which addresses review feedback and squash-merges. Use when a branch's work is done and should become a merged PR.
 argument-hint: "[notes for the PR title or body]"
 allowed-tools:
   - Bash(gh:*)
@@ -46,7 +46,9 @@ Run `git diff --shortstat origin/<default>...HEAD` and `git diff --name-only ori
 - **medium** otherwise.
 
 ## 4. Review
-Unless skipped, invoke the `code-review` skill with `<level> <branch> --fix`, so it reviews the whole branch against the default branch and applies its findings. It may run in the background: wait for it to finish (its result, or its completion notification) and don't open the PR while it runs. Then, if `git status --short` shows files it changed:
+Unless skipped, first invoke the `simplify` skill on the branch's changes and wait for it to finish. If `git status --short` shows files it changed, commit them on their own (for example `refactor: simplify`; same message-file rule as below), so the PR history shows what it removed, then re-run the gates; they must pass.
+
+Then invoke the `code-review` skill with `<level> <branch> --fix`, so it reviews the whole branch against the default branch and applies its findings. It may run in the background: wait for it to finish (its result, or its completion notification) and don't open the PR while it runs. Then, if `git status --short` shows files it changed:
 - stage those files, write a commit message to a scratchpad file following the repo's commit-message convention (for example `fix(review): apply /code-review findings`; no AI attribution), and commit with `git commit -F <file>`;
 - re-run the gates; they must pass.
 

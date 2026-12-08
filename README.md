@@ -81,7 +81,7 @@ The exit code is 1 on a fatal error and 0 otherwise, including runs with warning
 
 ## Automation
 
-- `/ship` runs the gates, then one `/code-review --fix` unless the change is docs or config only or under 20 lines. Then it opens a non-draft PR, or pushes to the branch's PR if one is already open and not a draft. The ship loop (pr-review-loop in ship mode) works through the review feedback and squash-merges the PR once it's clean.
+- `/ship` runs the gates, then `/simplify` and one `/code-review --fix` unless the change is docs or config only or under 20 lines. Then it opens a non-draft PR, or pushes to the branch's PR if one is already open and not a draft. The ship loop (pr-review-loop in ship mode) works through the review feedback and squash-merges the PR once it's clean.
 - `/finalize-stack` (owner-invoked) finishes a stack of PRs. It triages every PR's review feedback in parallel and asks the owner's rulings in one batch. Then it restacks onto the default branch with `--force-with-lease` pushes, squash-merges bottom-up and runs the post-merge cleanup.
 - To opt a PR out of the auto-merge, open it with `--draft` or give it the `no-automerge` label.
 - `python ~/.claude/scripts/post_merge_cleanup.py --repo . --here [--test CMD] [--dry-run]` deletes merged branches and their clean worktrees. It fast-forwards the default branch only in a clean main checkout that's on that branch and has no other live session. It runs `--test` only after that pull, and it logs to `SESSION_HANDOFF.md` only when that file exists. The ship loop runs it after each merge.
@@ -89,6 +89,8 @@ The exit code is 1 on a fatal error and 0 otherwise, including runs with warning
 - `hooks/bash_guard.py`: blocks a push to the default branch, a plain force-push (`--force-with-lease` is fine), a merge while the PR's checks are red or pending, heredoc file writes and AI attribution.
 - `hooks/session_start.py`: at session start, resume and compaction, prints the head and newest Progress Log lines of the project's `SESSION_HANDOFF.md`, if there is one.
 - `hooks/line_endings.py`: after an Edit or Write, flags CRLF left in a file whose `.gitattributes` eol is `lf`.
+- `hooks/lint_edit.py`: after an Edit or Write, runs `ruff check` on a `.py` file or `clang-tidy` on a C or C++ file and feeds findings back to Claude. It runs only where the repo has the config (`[tool.ruff` in `pyproject.toml` or a `ruff.toml`; `.clang-tidy` plus `compile_commands.json` in the root or `build/`) and the tool is on PATH.
+- `rules/code-style.md`, `rules/python.md`, `rules/cpp.md`: code-shape rules (simplest code, no speculative abstraction, let errors propagate, short comments). The language files load only when Claude touches a matching file.
 - `hooks/stop_guard.py`: it blocks the first stop whose whole final message is "No response requested" (how a turn dies right after a skill loads). A second stop in the same chain goes through.
 - `pwsh ~/.claude/scripts/autopilot.ps1 -Repo <path> [-MaxRuns 6] [-MaxTurns 200] [-BudgetUsd 25] [-Model opus]` continues a phase overnight in headless runs while the repo's `SESSION_HANDOFF.md` says `Autopilot: continue`, and refuses while a live session is in that checkout. Logs go to `~/.claude/state/autopilot/`.
 

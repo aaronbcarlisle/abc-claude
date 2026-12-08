@@ -51,6 +51,8 @@ If the working tree has unrelated uncommitted changes, ask before continuing.
 ## Goal
 Address ALL feedback until clean. "Low priority" ≠ optional. Every item is either **fixed** or **declined with a technical justification**. Track every item in the session's task list (TodoWrite or the Task tools, whichever this session has) as `[#PR source:id] summary`.
 
+Reviewers, bots most of all, tend to ask for more code: extra checks, fallbacks, wrappers. Weigh each item against the repo's code-style rules, not just against the reviewer. Fixing an item by deleting or simplifying code is a valid fix.
+
 | Level | Handling |
 |---|---|
 | 🔴 Critical / 🟡 Should fix | Fix. Blocks merge. |
@@ -341,6 +343,9 @@ Reading the cleanup's exit code and output:
 - Out of scope, with a created issue (`gh issue create`, cite #N)
 - A specific technical constraint
 - Already handled in [location]
+- It adds handling for a case the code or its types already rule out (cite where)
+- It adds an abstraction, option or layer that only this one call site would use
+- It makes the code longer without a concrete bug or a failing test behind it
 
 **Invalid decline reasons:**
 - "Just a suggestion"
