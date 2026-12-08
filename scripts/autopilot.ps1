@@ -5,7 +5,7 @@ Overnight autopilot: continue a repo's phase from its SESSION_HANDOFF.md in head
 
 .DESCRIPTION
 While the handoff's `Autopilot:` line says `continue`, runs
-`claude -p "/resume autopilot"` in the repo's own checkout, up to -MaxRuns runs
+`claude -p "/pickup autopilot"` in the repo's own checkout, up to -MaxRuns runs
 and -BudgetUsd dollars in all.
 
 It stops when:
@@ -118,7 +118,7 @@ function Get-StateName($State) {
 function Invoke-Run([double]$Remaining) {
     $sessionId = [guid]::NewGuid().ToString()
     $argv = @(
-        '-p', '/resume autopilot',
+        '-p', '/pickup autopilot',
         '--permission-mode', 'auto',
         '--model', $Model,
         '--max-turns', "$MaxTurns",

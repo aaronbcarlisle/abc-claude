@@ -1,10 +1,10 @@
 ---
-name: resume
-description: Resume work from SESSION_HANDOFF.md in a fresh session. Checks the recorded state against git and anything that should still be running, reports where things stand, then continues with the next task.
+name: pickup
+description: Pick up work from SESSION_HANDOFF.md in a fresh session. Checks the recorded state against git and anything that should still be running, reports where things stand, then continues with the next task.
 argument-hint: "[next task from the handoff's continuation prompt] | check | autopilot"
 ---
 
-# Resume from handoff
+# Pick up from handoff
 
 1. Find `SESSION_HANDOFF.md` at the repo root (`git rev-parse --show-toplevel`) or in the working directory. If there isn't one, say so and stop.
 2. Read it in full. For its "Read These First" docs, read only the sections the next task needs (Grep, or Read with offsets), not whole large files. Read the `## Progress Log` last: its lines are newer than the body.

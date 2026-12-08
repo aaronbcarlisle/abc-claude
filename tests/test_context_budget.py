@@ -78,7 +78,7 @@ class ContextBudgetTest(unittest.TestCase):
         self.assertEqual(out["hookEventName"], "PostToolUse")
         text = out["additionalContext"]
         self.assertIn(f"Context is at {tokens_text} tokens", text)
-        for phrase in ("/handoff", "/clear", "/resume", "subagents"):
+        for phrase in ("/handoff", "/clear", "/pickup", "subagents"):
             self.assertIn(phrase, text)
 
     def test_silent_below_250k(self):

@@ -1,7 +1,7 @@
 ---
 name: pr-review-loop
-description: Continuous PR review loop — address every piece of review, bot, and CI feedback until the PR (or a stack of PRs) is clean, optionally rebasing a stack first. With `ship`, squash-merge it once clean and run the post-merge cleanup. Invoke after a PR opens (the ship loop hands off here), or when asked to work through a PR's review feedback.
-argument-hint: "[ship] [max-iterations] [#PR ...] [extra instructions]"
+description: Continuous PR review loop — address every piece of review, bot, and CI feedback until the PR (or a stack of PRs) is clean, optionally rebasing a stack first. With `land`, squash-merge it once clean and run the post-merge cleanup. Invoke after a PR opens (the land loop hands off here), or when asked to work through a PR's review feedback.
+argument-hint: "[land] [max-iterations] [#PR ...] [extra instructions]"
 disable-model-invocation: false
 allowed-tools:
   - Bash(gh:*)
@@ -40,8 +40,8 @@ allowed-tools:
 - Arguments: `$ARGUMENTS`
 
 ## Interpret the arguments
-- `ship` as the first argument word enables Phase 6: once the loop exits clean, merge and clean up. `ship` anywhere else is an ordinary word of the extra instructions (`#12 tighten the ship skill wording` never merges). /ship and the pr_created hook both hand off with `ship #<N>`.
-- Inside /ship, the pr_created hook's note (sent only when /ship's marker was missing) arrives right after `gh pr create`, before /ship's own hand-off: hand off once. A second `ship #N` for a PR this session's loop is already running on is a duplicate: ignore it and carry on with the running loop.
+- `land` as the first argument word enables Phase 6: once the loop exits clean, merge and clean up. `land` anywhere else is an ordinary word of the extra instructions (`#12 tighten the land skill wording` never merges). /land and the pr_created hook both hand off with `land #<N>`.
+- Inside /land, the pr_created hook's note (sent only when /land's marker was missing) arrives right after `gh pr create`, before /land's own hand-off: hand off once. A second `land #N` for a PR this session's loop is already running on is a duplicate: ignore it and carry on with the running loop.
 - A bare integer is max iterations (default 25).
 - `#N` tokens are the PRs to work on. If none are given, use the current-branch PR. If that is `NONE`, stop and tell the user there is no PR for this branch.
 - Anything else is an extra instruction from the user (e.g. "rebase the stack"). Do it before Phase 1 and follow the rules below.
@@ -146,7 +146,7 @@ Vercel:            [status | n/a]
 TOTAL:             [N]
 ═══════════════════════════════
 ```
-If TOTAL is 0 and CI is green for every PR, go to Phase 4. With `ship`, TOTAL 0 and CI still running also goes to Phase 4.
+If TOTAL is 0 and CI is green for every PR, go to Phase 4. With `land`, TOTAL 0 and CI still running also goes to Phase 4.
 
 ---
 
@@ -194,7 +194,7 @@ Verify all checks pass. Foreground `sleep` is blocked, so never wait on CI with 
 ## Phase 4 — Monitor loop
 
 One iteration is one push cycle. After each push:
-1. Wait for CI (the background `gh pr checks --watch` from Phase 3). If this loop hasn't pushed yet (a fresh PR from /ship), start `gh pr checks <PR> --watch --interval 30` with Bash `run_in_background` now.
+1. Wait for CI (the background `gh pr checks --watch` from Phase 3). If this loop hasn't pushed yet (a fresh PR from /land), start `gh pr checks <PR> --watch --interval 30` with Bash `run_in_background` now.
 2. Wait for reviewers with the **Monitor** tool (`timeout_ms: 1500000`). The command below does two things, then prints `quiet window over` and exits:
    - It polls every 30 s until no review request is pending and every check run on the head SHA whose name contains `review` has finished, up to 15 minutes. It waits at least one minute, so a review request that registers late isn't missed.
    - Then it holds a 2-minute quiet window for summary edits.
@@ -237,7 +237,7 @@ One iteration is one push cycle. After each push:
 3. If new feedback appears, stop the monitor with TaskStop and return to Phase 1. Phase 1 re-reads everything, so anything that lands later is caught on the next iteration.
 
 Exit when any of these is true:
-- **Clean:** the sweep shows 0 open threads on every PR, CI is green, no new feedback arrived during the quiet window, and the wait didn't print `review status unknown`, `reviews still pending` or `feedback query failed`. With `ship`, go to Phase 6, then Phase 5.
+- **Clean:** the sweep shows 0 open threads on every PR, CI is green, no new feedback arrived during the quiet window, and the wait didn't print `review status unknown`, `reviews still pending` or `feedback query failed`. With `land`, go to Phase 6, then Phase 5.
 - **Review status unknown or feedback query failed:** the wait printed `review status unknown: gh query failed` or `feedback query failed`, so it never established that reviewers finished or that no feedback arrived. That isn't clean. Run one more Phase 4 wait; if it prints either line again, report "blocked: review status unknown (gh query failed)" or "blocked: feedback query failed" (whichever it printed) and stop without merging.
 - **Reviews still pending:** the wait printed `reviews still pending after 15 min`, so a requested review or `review` check run hadn't finished. That isn't clean, and it isn't feedback. Run one more Phase 4 wait; if it prints it again, report "blocked: reviews still pending" and stop without merging.
 - **Max iterations reached:** report the remaining items.
@@ -266,7 +266,7 @@ If the user sees "phantom" unresolved threads on GitHub, tell them to hard-refre
 
 ---
 
-## Phase 6 — Ship (only with `ship`)
+## Phase 6 — Land (only with `land`)
 
 Check every condition fresh, right before merging:
 ```bash
@@ -314,7 +314,7 @@ Only these exact commands are pre-approved: a Claude Code allow rule without `*`
 
 Run the cleanup with the Bash tool's `timeout: 600000`. If it still moves to the background, wait for its completion notification; never start a second run.
 
-`<gate test command>` is the test command from Phase 2 step 4's discovery (the same one /ship's gates used; a test command in CLAUDE.md or AGENTS.md wins). Pass it single-quoted in Bash. Inside it use double quotes only, because on Windows the script runs it through cmd.exe: no `$VAR`, `'…'`, `~` or `2>/dev/null`. Don't wrap it in `bash -c` and don't switch shells. For a repo whose only tests are `tests/test_*.py`, that's `--test 'python -m unittest discover -s tests'`, which is already safe. For a repo whose `package.json` is at the root and whose test gate is its `test` script, pass `--test 'npm test'` or `--test 'pnpm test'`, not Phase 2's `npm --prefix`/`pnpm --dir` form, so the run stays pre-approved. The script runs `--test` from the repo root, so when the only `package.json` is in a subfolder, keep Phase 2's `npm --prefix <dir> test` (or `pnpm --dir <dir> test`) form: a bare `npm test` would fail there and report a false `tests: fail`. Omit `--test` when the repo has no test command.
+`<gate test command>` is the test command from Phase 2 step 4's discovery (the same one /land's gates used; a test command in CLAUDE.md or AGENTS.md wins). Pass it single-quoted in Bash. Inside it use double quotes only, because on Windows the script runs it through cmd.exe: no `$VAR`, `'…'`, `~` or `2>/dev/null`. Don't wrap it in `bash -c` and don't switch shells. For a repo whose only tests are `tests/test_*.py`, that's `--test 'python -m unittest discover -s tests'`, which is already safe. For a repo whose `package.json` is at the root and whose test gate is its `test` script, pass `--test 'npm test'` or `--test 'pnpm test'`, not Phase 2's `npm --prefix`/`pnpm --dir` form, so the run stays pre-approved. The script runs `--test` from the repo root, so when the only `package.json` is in a subfolder, keep Phase 2's `npm --prefix <dir> test` (or `pnpm --dir <dir> test`) form: a bare `npm test` would fail there and report a false `tests: fail`. Omit `--test` when the repo has no test command.
 
 Reading the cleanup's exit code and output:
 - Report the merge SHA and the cleanup output.
@@ -329,7 +329,7 @@ Reading the cleanup's exit code and output:
 
 **Never:**
 - Plain `--force` push, or `--force-with-lease` outside a user-requested rebase
-- Merge without the `ship` argument, or while any Phase 6 condition fails
+- Merge without the `land` argument, or while any Phase 6 condition fails
 - Use `--no-verify`
 - Batch-resolve threads without verification
 - Resolve a thread without replying first
