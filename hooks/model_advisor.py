@@ -154,10 +154,8 @@ def task_text(prompt):
     """The part of the prompt that describes the owner's task, or None if there is none to judge."""
     if prompt.lstrip().startswith("<task-notification>"):
         return None
-    text = PASTE_TAG.sub("", prompt).strip()
-    if text.startswith("/pickup "):
-        text = text[len("/pickup "):]
-    if text.startswith("/") or len(text.split()) < MIN_WORDS:
+    text, pickup = re.subn(r"^/pickup\s+", "", PASTE_TAG.sub("", prompt).strip())
+    if (text.startswith("/") and not pickup) or len(text.split()) < MIN_WORDS:
         return None
     return text
 
@@ -233,8 +231,10 @@ def main():
     if event == "SessionStart":
         if data.get("source") in ("startup", "clear"):
             save_state(session, {})
-        if data.get("source") == "startup":
-            process = {}   # an earlier process may have had this PID
+        # An earlier process may have had this PID. A resume can also happen inside this
+        # process, so without a model to replace it the known one stays.
+        if data.get("source") == "startup" or (data.get("source") == "resume" and data.get("model")):
+            process = {}
         if data.get("model"):
             process["model"] = data["model"]
         save_state(process_key, process)
@@ -248,6 +248,8 @@ def main():
         if level and level != process.get("effort"):
             process["effort"] = level
             save_state(process_key, process)
+        elif process:
+            os.utime(state_path(process_key))   # still in use, so prune() must keep it
     elif event == "UserPromptSubmit":
         state = load_state(session)
         out = advise(data.get("prompt") or "", state, process)

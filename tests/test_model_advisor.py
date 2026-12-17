@@ -141,6 +141,27 @@ class ModelAdvisorTest(unittest.TestCase):
         self.run_hook("SessionStart", session="s2", source="startup", env=pid)
         self.assertIsNone(self.prompt(PLAN, session="s2", env=pid))
 
+    def test_a_resumed_process_does_not_inherit_a_reused_pid(self):
+        pid = {"CLAUDE_PID": "4242"}
+        self.start(model="claude-haiku-5-5", env=pid)
+        self.run_hook("Stop", effort={"level": "low"}, env=pid)
+        self.run_hook("SessionStart", session="s2", source="resume", model="claude-opus-5-5", env=pid)
+        self.assertIn("than opus at medium", self.prompt(PLAN, session="s2", env=pid)["systemMessage"])
+
+    def test_resuming_inside_a_process_keeps_its_model(self):
+        pid = {"CLAUDE_PID": "4242"}
+        self.start(model="claude-haiku-5-5", env=pid)
+        self.run_hook("SessionStart", session="s2", source="resume", env=pid)
+        self.assertEqual(self.prompt(PLAN, session="s2", env=pid)["decision"], "block")
+
+    def test_a_process_in_use_is_not_pruned(self):
+        self.start(model="claude-haiku-5-5")
+        self.run_hook("Stop", effort={"level": "high"})
+        os.utime(os.path.join(self.home, "state", "s1.process.json"), (0, 0))
+        self.run_hook("Stop", effort={"level": "high"})
+        self.run_hook("SessionStart", session="s2", source="startup", model="claude-opus-5-5")
+        self.assertEqual(self.prompt(PLAN)["decision"], "block")
+
     def test_task_notifications_are_ignored(self):
         self.start(model="claude-haiku-5-5")
         self.assertIsNone(self.prompt("<task-notification>\n<summary>Plan review done, design reviewed</summary>\n"
@@ -150,7 +171,8 @@ class ModelAdvisorTest(unittest.TestCase):
     def test_pasted_and_typed_pickups_are_judged_by_their_task(self):
         pickup = "/pickup " + PLAN
         pasted = '\n\n<pasted_content id="4cbb">\n%s\n</pasted_content id="4cbb">\n' % pickup
-        for session, text in (("typed", pickup), ("pasted", pasted)):
+        for session, text in (("typed", pickup), ("pasted", pasted), ("newline", "/pickup\n" + PLAN),
+                              ("path", "/pickup /c/dev/app/notes.md: " + PLAN)):
             with self.subTest(session):
                 self.start(model="claude-haiku-5-5", session=session)
                 self.assertIn("/model fable", self.prompt(text, session=session)["reason"])
