@@ -318,6 +318,20 @@ class LandLoopTest(unittest.TestCase):
         self.assertIn("a failing check", phase6)
         self.assertIn("`UNSTABLE` or `BLOCKED` while checks are pending counts as pending, not a stop.", phase6)
 
+    def test_a_running_check_hidden_from_gh_pr_checks_still_blocks_the_merge(self):
+        # gh pr checks keeps one row per check name: a skipped job hid a running one, and the loop saw no pending check.
+        query = ('check-runs?per_page=100" --jq \'[.check_runs[] | select(.status != "completed")] | length\'')
+        phase6 = section(body(skill("pr-review-loop")), "## Phase 6")
+        self.assertIn('gh api "repos/{owner}/{repo}/commits/<head>/' + query, phase6)
+        self.assertIn("- the check-runs query prints `0`.", phase6)
+        self.assertLess(phase6.index("- the check-runs query prints `0`."),
+                        phase6.index("Merge only once every condition holds"))
+        self.assertIn("so `--watch` would return at once", phase6)
+        self.assertIn('report "blocked: checks still running" and stop without merging', phase6)
+        merge = section(body(skill("finalize-stack")), "## 5. Merge bottom-up")
+        self.assertIn('gh api "repos/{owner}/{repo}/commits/<head SHA>/' + query, merge)
+        self.assertIn('stop with "checks still running on #<N>: re-run /finalize-stack"', merge)
+
     def test_phase_6_threads_gate_needs_exit_0_and_no_output(self):
         # threads.sh prints nothing on stdout when its query fails, so empty output alone fails open.
         phase6 = section(body(skill("pr-review-loop")), "## Phase 6")
