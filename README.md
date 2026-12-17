@@ -20,7 +20,7 @@ notepad abc-claude-install.ps1
 powershell -ExecutionPolicy Bypass -File abc-claude-install.ps1
 ```
 
-Linux, macOS or Git Bash:
+Unix: Linux, macOS, or Git Bash on Windows, including Git Bash inside WezTerm:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/aaronbcarlisle/abc-claude/master/install.sh -o abc-claude-install.sh
@@ -37,7 +37,7 @@ sh ~/src/abc-claude/install.sh
 
 With a clone you already have, update its `master` first: run `git checkout master`, then `git pull --ff-only`. The installer always installs the clone's local `master` branch, even when another branch is checked out.
 
-On Windows, run `powershell -ExecutionPolicy Bypass -File <dir>\install.ps1` instead. The installer adopts the committed work on the clone's `master` into `~/.claude` and sets `origin` to the clone's `origin`. Uncommitted edits in the clone aren't carried over. Delete the clone afterwards.
+That's the Unix form. In PowerShell, run `powershell -ExecutionPolicy Bypass -File <dir>\install.ps1` instead. The installer adopts the committed work on the clone's `master` into `~/.claude` and sets `origin` to the clone's `origin`. Uncommitted edits in the clone aren't carried over. Delete the clone afterwards.
 
 ### Other programs
 
