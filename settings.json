@@ -1,4 +1,7 @@
 {
+  "env": {
+    "ENABLE_CLAUDEAI_MCP_SERVERS": "false"
+  },
   "attribution": {
     "commit": "",
     "pr": "",
@@ -106,14 +109,14 @@
         "hooks": [
           {
             "type": "command",
-            "if": "Bash(gh pr create *)",
             "command": "python \"$HOME/.claude/hooks/pr_created.py\"",
+            "if": "Bash(gh pr create *)",
             "timeout": 10
           },
           {
             "type": "command",
-            "if": "PowerShell(gh pr create *)",
             "command": "python \"$HOME/.claude/hooks/pr_created.py\"",
+            "if": "PowerShell(gh pr create *)",
             "timeout": 10
           }
         ]
@@ -162,19 +165,26 @@
       "effortLevel": "high"
     },
     "claude-opus-5-5": {
-      "effortLevel": "medium"
+      "effortLevel": "high"
+    },
+    "claude-fable-5-1": {},
+    "claude-fable-5-2": {
+      "effortLevel": "xhigh",
+      "autoCompactWindow": 1000000
+    },
+    "claude-sonnet-5-5": {
+      "effortLevel": "high"
     }
   },
+  "fastMode": true,
   "fastModePerSessionOptIn": true,
   "autoUpdatesChannel": "latest",
   "tui": "fullscreen",
   "skipDangerousModePermissionPrompt": true,
+  "idleCompaction": false,
   "switchModelsOnFlag": false,
   "remoteControlAtStartup": false,
   "inputNeededNotifEnabled": true,
   "agentPushNotifEnabled": true,
-  "voiceEnabled": true,
-  "env": {
-    "ENABLE_CLAUDEAI_MCP_SERVERS": "false"
-  }
+  "voiceEnabled": true
 }
