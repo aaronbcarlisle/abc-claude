@@ -23,13 +23,7 @@
     "anthropic-skills:google-workspace": "off",
     "anthropic-skills:built-in-browser": "off",
     "anthropic-skills:computer-use": "off",
-    "anthropic-skills:deep-research": "off",
-    "chrome-devtools-mcp:a11y-debugging": "off",
-    "chrome-devtools-mcp:chrome-devtools-cli": "off",
-    "chrome-devtools-mcp:cookie-debugging": "off",
-    "chrome-devtools-mcp:debug-optimize-lcp": "off",
-    "chrome-devtools-mcp:memory-leak-debugging": "off",
-    "superpowers:diagnosing-superpowers": "off"
+    "anthropic-skills:deep-research": "off"
   },
   "hooks": {
     "SessionStart": [
@@ -151,7 +145,7 @@
     "superpowers@claude-plugins-official": true,
     "chrome-devtools-mcp@claude-plugins-official": true,
     "pyright-lsp@claude-plugins-official": true,
-    "clangd-lsp@claude-plugins-official": true,
+    "clangd-lsp@claude-plugins-official": false,
     "csharp-lsp@claude-plugins-official": true
   },
   "modelSettings": {
