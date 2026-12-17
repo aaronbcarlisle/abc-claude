@@ -147,7 +147,9 @@ function Install-Offered($Name, $Cmd, [scriptblock]$Action, $Why = '') {
     if (-not (Have $Cmd)) { Write-Warn (("Could not install '$Name'$problem. $Why").Trim()); return }
     Write-Info "Installed '$Name'."
     $dir = Split-Path -Parent @(Get-Command $Cmd)[0].Source
-    if ($dir -eq $LocalBin -and ($StartPath -split ';') -notcontains $LocalBin) { $script:LocalBinNote = $true }
+    if ((Test-SamePath $dir $LocalBin) -and -not @($StartPath -split ';' | Where-Object { $_ -and (Test-SamePath $_ $LocalBin) })) {
+        $script:LocalBinNote = $true
+    }
 }
 
 # Anthropic's installer ends with exit, which would end this run too, so it runs in a

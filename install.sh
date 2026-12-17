@@ -66,9 +66,12 @@ on_path() { case ":$PATH:" in *":$1:"*) return 0 ;; esac; return 1; }
 # Only for this run: summary() names the ones a new terminal may lack.
 START_PATH=$PATH
 NEW_PATH_DIRS=""
-for dir in "$HOME/.dotnet/tools" "$HOME/.deno/bin" "$HOME/.local/bin"; do
+USER_BIN_DIRS=$HOME/.dotnet/tools:$HOME/.deno/bin:$HOME/.local/bin
+set -f; old_ifs=$IFS; IFS=:
+for dir in $USER_BIN_DIRS; do
     on_path "$dir" || PATH=$dir:$PATH
 done
+IFS=$old_ifs; set +f
 export PATH
 
 # ask PROMPT DEFAULT - print the reply; DEFAULT under --yes, on empty input or at EOF.
@@ -104,14 +107,13 @@ offer() {
     info "Installed '$offer_name'."
     offer_dir=$(command -v "$offer_program")
     offer_dir=${offer_dir%/*}
-    for dir in "$HOME/.local/bin" "$HOME/.deno/bin" "$HOME/.dotnet/tools"; do
-        if [ "$offer_dir" = "$dir" ]; then
+    case ":$USER_BIN_DIRS:" in
+        *":$offer_dir:"*)
             case ":$START_PATH:$NEW_PATH_DIRS" in
-                *":$dir:"*) ;;
-                *) NEW_PATH_DIRS="$NEW_PATH_DIRS$dir:" ;;
-            esac
-        fi
-    done
+                *":$offer_dir:"*) ;;
+                *) NEW_PATH_DIRS="$NEW_PATH_DIRS$offer_dir:" ;;
+            esac ;;
+    esac
 }
 
 # --- arguments --------------------------------------------------------------
@@ -836,8 +838,9 @@ plugin_sync() {
         fi
     fi
     # After prune too: claude plugin uninstall may rewrite settings.json as well.
-    # git, not cmp, which a minimal Fedora lacks; --stdin hashes the bytes as they are.
-    if [ "$(git -C "$TARGET" hash-object --stdin <"$snapshot")" != "$(git -C "$TARGET" hash-object --stdin <"$settings")" ]; then
+    # git, not cmp, which a minimal Fedora lacks; --no-filters hashes the bytes as they are.
+    hashes=$(git -C "$TARGET" hash-object --no-filters -- "$snapshot" "$settings")
+    if [ "${hashes%%"$NL"*}" != "${hashes#*"$NL"}" ]; then
         cp "$snapshot" "$settings"
         info "Restored settings.json after the claude CLI changed it: the tracked file is the plugin manifest."
     fi
@@ -874,13 +877,14 @@ install_node_tarball() {
     base=https://nodejs.org/dist/latest-v24.x
     sum=$(curl -fsSL "$base/SHASUMS256.txt" | grep -- "-linux-$arch\.tar\.gz\$") || return 1
     archive=${sum##* }
+    top=${archive%.tar.gz}
     work=$(mktemp -d)
     info "Downloading $archive."
     if curl -fsSL "$base/$archive" -o "$work/$archive" \
         && (cd "$work" && printf '%s\n' "$sum" | sha256sum -c --quiet -) \
         && mkdir -p "$HOME/.local" \
         && tar -xzf "$work/$archive" -C "$HOME/.local" --strip-components=1 --no-same-owner \
-            "${archive%.tar.gz}/bin" "${archive%.tar.gz}/include" "${archive%.tar.gz}/lib" "${archive%.tar.gz}/share"; then
+            "$top/bin" "$top/include" "$top/lib" "$top/share"; then
         status=0
     else
         status=1
