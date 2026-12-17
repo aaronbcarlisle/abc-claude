@@ -2,7 +2,7 @@
 
 The harness puts stubs that run `fake_tool.py NAME EXIT_CODE ARGS...` first on
 PATH. Each call is appended to FAKE_TOOL_LOG. A successful `winget install`
-also puts an empty stub of the installed tool next to the fakes, so the
+also puts an empty stub of each installed program next to the fakes, so the
 installer finds it on PATH afterwards.
 """
 
@@ -10,7 +10,7 @@ import os
 import sys
 from pathlib import Path
 
-WINGET_TOOLS = {"Gyan.FFmpeg": "ffmpeg", "yt-dlp.yt-dlp": "yt-dlp", "DenoLand.Deno": "deno"}
+WINGET_TOOLS = {"Gyan.FFmpeg": ("ffmpeg", "ffprobe"), "yt-dlp.yt-dlp": ("yt-dlp",), "DenoLand.Deno": ("deno",)}
 
 
 def main(name, code, args):
@@ -20,8 +20,8 @@ def main(name, code, args):
     if name == "sudo":
         return os.spawnvp(os.P_WAIT, args[0], args)
     if name == "winget" and code == 0:
-        tool = WINGET_TOOLS[args[args.index("--id") + 1]]
-        (log.parent / "bin" / (tool + ".cmd")).write_bytes(b"@exit /b 0\r\n")
+        for tool in WINGET_TOOLS[args[args.index("--id") + 1]]:
+            (log.parent / "bin" / (tool + ".cmd")).write_bytes(b"@exit /b 0\r\n")
     return code
 
 

@@ -690,7 +690,7 @@ class InstallerScenarios:
         self.assertFalse(any(c.startswith("plugin uninstall") for c in self.sb.claude_calls()))
 
     # --- plugin tools -------------------------------------------------------
-    MEDIA_TOOLS = ("ffmpeg", "yt-dlp", "deno")
+    MEDIA_TOOLS = ("ffmpeg", "ffprobe", "yt-dlp", "deno")
 
     def enable(self, **plugins):
         """Push a settings.json whose enabledPlugins is `plugins` ('__' in a name stands for '@', '_' for '-')."""
@@ -723,21 +723,22 @@ class InstallerScenarios:
 
     @unittest.skipUnless(h.IS_WINDOWS, "winget is Windows only")
     def test_media_tools_install_with_winget(self):
-        # One missing tool per run: install.ps1 re-reads the machine's PATH after
-        # an install, so it could find the others really installed.
+        # One missing program per run: install.ps1 re-reads the machine's PATH
+        # after an install, so it could find the others really installed.
         self.enable(watch__claude_video=True)
         self.sb.fake_tool("winget")
-        ids = {"ffmpeg": "Gyan.FFmpeg", "yt-dlp": "yt-dlp.yt-dlp", "deno": "DenoLand.Deno"}
-        for missing, winget_id in ids.items():
+        cases = (("ffmpeg", "ffmpeg", "Gyan.FFmpeg"), ("ffprobe", "ffmpeg", "Gyan.FFmpeg"),
+                 ("yt-dlp", "yt-dlp", "yt-dlp.yt-dlp"), ("deno", "deno", "DenoLand.Deno"))
+        for missing, name, winget_id in cases:
             with self.subTest(missing=missing):
-                for tool in ids:
+                for tool in self.MEDIA_TOOLS:
                     self.sb.fake_tool(tool)
                 for stub in (missing, missing + ".cmd"):
                     (self.sb.bin / stub).unlink()
                 before = len(self.sb.tool_calls())
                 result = self.install("--yes", env=self.sb.env_without(missing))
                 self.assertOk(result)
-                self.assertIn("Installed '%s'." % missing, result.output)
+                self.assertIn("Installed '%s'." % name, result.output)
                 calls = self.sb.tool_calls()[before:]
                 self.assertEqual(len(calls), 1, calls)
                 self.assertIn("winget install --id %s -e --scope user" % winget_id, calls[0])

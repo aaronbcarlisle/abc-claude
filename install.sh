@@ -743,12 +743,11 @@ install_deno() {
     return 1
 }
 
-# media_tool CMD WINGET_ID UNIX_COMMAND... - install a missing media tool; a
-# failure is only a warning. winget's exit code decides, because a new PATH
-# entry doesn't reach this shell.
+# media_tool NAME WINGET_ID UNIX_COMMAND... - install a media tool; a failure
+# is only a warning. winget's exit code decides, because a new PATH entry
+# doesn't reach this shell.
 media_tool() {
     tool=$1; winget_id=$2; shift 2
-    if have "$tool"; then return 0; fi
     warn "'$tool' is not installed - attempting to install it..."
     if [ "$IS_WINDOWS" = 1 ]; then
         set -- winget install --id "$winget_id" -e --scope user --source winget \
@@ -766,9 +765,10 @@ plugin_tools() {
     need_tool csharp-ls csharp-lsp "dotnet tool install --global csharp-ls (needs the .NET SDK; on .NET 10 add --version 0.28.0)"
     need_tool npx chrome-devtools-mcp "Node.js, from https://nodejs.org"
     if printf '%s\n' "$enabled" | grep -Fqx "watch@claude-video"; then
-        media_tool ffmpeg Gyan.FFmpeg install_pkg ffmpeg
-        media_tool yt-dlp yt-dlp.yt-dlp install_yt_dlp
-        media_tool deno DenoLand.Deno install_deno
+        # ffprobe comes in the ffmpeg package, and the plugin needs both.
+        if ! have ffmpeg || ! have ffprobe; then media_tool ffmpeg Gyan.FFmpeg install_pkg ffmpeg; fi
+        have yt-dlp || media_tool yt-dlp yt-dlp.yt-dlp install_yt_dlp
+        have deno || media_tool deno DenoLand.Deno install_deno
     fi
 }
 

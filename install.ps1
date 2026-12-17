@@ -716,7 +716,9 @@ function Install-PluginTools {
         }
     }
     if ($enabled -notcontains 'watch@claude-video') { return }
-    if (-not (Have 'ffmpeg')) { Install-Package 'ffmpeg' 'Gyan.FFmpeg' 'ffmpeg' 'ffmpeg' { Have 'ffmpeg' } -Optional }
+    # ffprobe comes in the ffmpeg package, and the plugin needs both.
+    $hasFfmpeg = { (Have 'ffmpeg') -and (Have 'ffprobe') }
+    if (-not (& $hasFfmpeg)) { Install-Package 'ffmpeg' 'Gyan.FFmpeg' 'ffmpeg' 'ffmpeg' $hasFfmpeg -Optional }
     if (-not (Have 'yt-dlp')) { Install-Package 'yt-dlp' 'yt-dlp.yt-dlp' 'yt-dlp' 'yt-dlp' { Have 'yt-dlp' } -Optional }
     if (-not (Have 'deno')) { Install-Package 'deno' 'DenoLand.Deno' 'deno' 'deno' { Have 'deno' } -Optional }
 }
