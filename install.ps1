@@ -9,7 +9,8 @@
 #   powershell -ExecutionPolicy Bypass -File <dir>\install.ps1
 #
 # Idempotent and safe to re-run. It will:
-#   1. Install missing dependencies (git, python) via winget/choco/scoop.
+#   1. Install missing dependencies (git, python) via winget/choco/scoop, and
+#      offer gh.
 #   2. Find the source: the checkout it runs from, or ABC_CLAUDE_REPO.
 #   3. Make ~/.claude (or $env:CLAUDE_CONFIG_DIR) a working tree of the repo,
 #      backing up any file it replaces to <path>.bak.<yyyyMMddHHmmss>.
@@ -19,9 +20,10 @@
 #      Untracked files are never touched, unless the repo now tracks them.
 #   4. Create rules/local.md and set this repo's git identity.
 #   5. Report managed settings and check that python resolves from Git Bash.
-#   6. Install the marketplaces and plugins listed in settings.json.
-#   7. Install the media tools the watch plugin needs, and warn about other
-#      programs the enabled plugins need.
+#   6. Offer Claude Code, then install the marketplaces and plugins listed in
+#      settings.json.
+#   7. Offer the programs the enabled plugins need, install the media tools
+#      the watch plugin needs, and warn about what is still missing.
 # ============================================================================
 
 #Requires -Version 5
@@ -33,6 +35,7 @@ $DefaultRepo = 'https://github.com/aaronbcarlisle/abc-claude.git'
 $RepoUrl = if ($env:ABC_CLAUDE_REPO) { $env:ABC_CLAUDE_REPO } else { $DefaultRepo }
 $Stamp = Get-Date -Format 'yyyyMMddHHmmss'
 $ScriptDir = if ($PSCommandPath) { Split-Path -Parent $PSCommandPath } else { $null }
+$UserHome = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
 $script:Warnings = 0
 $script:Backups = @()
 $script:NativeExit = 0
@@ -88,6 +91,19 @@ function Ask($Prompt, $Default) {
     return $reply
 }
 
+# $true when the answer to "Install NAME?" is yes, the default.
+function Confirm-Install($Name) { return ((Ask "Install ${Name}? (y/n)" 'y') -match '^[Yy]') }
+
+# Append the directories that aren't on this session's PATH yet.
+function Add-SessionPath([string[]]$Dirs) {
+    foreach ($dir in $Dirs) {
+        if ($dir -and (($env:Path -split ';') -notcontains $dir)) { $env:Path = "$env:Path;$dir" }
+    }
+}
+
+# The offered installers put programs here: on PATH before the checks, so a re-run finds them.
+Add-SessionPath @((Join-Path $UserHome '.local\bin'), (Join-Path $UserHome '.dotnet\tools'))
+
 if ($Help) {
     Write-Host 'Usage: powershell -ExecutionPolicy Bypass -File install.ps1 [-Yes] [-Prune] [-Force]'
     Write-Host '  -Yes    Non-interactive: take every default.'
@@ -105,7 +121,34 @@ function Update-SessionPath {
     # Keep this session's PATH first, then add what an installer just registered.
     $machine = [System.Environment]::GetEnvironmentVariable('Path', 'Machine')
     $user = [System.Environment]::GetEnvironmentVariable('Path', 'User')
-    $env:Path = (@($env:Path, $machine, $user) | Where-Object { $_ }) -join ';'
+    Add-SessionPath ("$machine;$user" -split ';')
+}
+
+# winget install without --scope user: these packages have no user-scope installer.
+function Invoke-Winget($Id) {
+    $null | & winget install --id $Id -e --source winget --accept-source-agreements --accept-package-agreements
+}
+
+# Ask, then run $Action without stdin to install $Name. $Cmd being found decides, and a
+# failure only warns.
+function Install-Offered($Name, $Cmd, [scriptblock]$Action) {
+    if ((Have $Cmd) -or -not (Confirm-Install $Name)) { return }
+    $problem = ''
+    try { & $Action | Out-Host } catch { $problem = ": $_" }
+    Update-SessionPath
+    if (Have $Cmd) { Write-Info "Installed '$Name'." } else { Write-Warn "Could not install '$Name'$problem." }
+}
+
+# Anthropic's installer ends with exit, which would end this run too, so it runs in a
+# child PowerShell of this edition.
+function Install-Claude {
+    $file = Join-Path ([System.IO.Path]::GetTempPath()) "claude-install-$PID.ps1"
+    try {
+        Invoke-RestMethod 'https://claude.ai/install.ps1' -OutFile $file
+        $null | & (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File $file
+    } finally {
+        Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # The first of python, python3 that runs, or $null.
@@ -135,7 +178,7 @@ function Install-Package($Name, $WingetId, $ChocoId, $ScoopId, [scriptblock]$Fou
         $tried = $true
         Write-Info "Trying $($m.Name)..."
         [string[]]$managerArgs = $m.Args
-        try { & $m.Name @managerArgs | Out-Host } catch { Write-Warn "$($m.Name) failed: $_" }
+        try { $null | & $m.Name @managerArgs | Out-Host } catch { Write-Warn "$($m.Name) failed: $_" }
         Update-SessionPath
         if (& $Found) { Write-Info "Installed '$Name'."; return }
     }
@@ -152,7 +195,12 @@ function Install-Deps {
         $script:Py = Find-Python
     }
     if (-not (Have 'gh')) {
-        Write-Warn "'gh' is not on PATH: /land, the PR review loop and the merge checks need it. Install it with winget install --id GitHub.cli -e, then run gh auth login."
+        Install-Offered 'gh' 'gh' { Invoke-Winget 'GitHub.cli' }
+        if (Have 'gh') {
+            Write-Info 'Sign in to GitHub with: gh auth login'
+        } else {
+            Write-Warn "'gh' is not on PATH: /land, the PR review loop and the merge checks need it. Install it with: winget install --id GitHub.cli -e"
+        }
     }
 }
 
@@ -214,8 +262,7 @@ function Find-Source {
 }
 
 function Resolve-Target {
-    $userHome = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
-    $default = Join-Path $userHome '.claude'
+    $default = Join-Path $UserHome '.claude'
     if ($env:CLAUDE_CONFIG_DIR) {
         $script:Target = Resolve-Full $env:CLAUDE_CONFIG_DIR
         if (-not (Test-SamePath $script:Target $default)) {
@@ -694,8 +741,8 @@ function Invoke-PluginSync {
 }
 
 # --- plugin tools -----------------------------------------------------------
-# Install the media tools the watch plugin needs, and warn about other programs
-# the enabled plugins need.
+# Offer the programs the enabled plugins need, install the media tools the watch
+# plugin needs, and warn about what is still missing.
 function Install-PluginTools {
     try {
         $settings = Get-Content -LiteralPath (Join-Path $script:Target 'settings.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -705,14 +752,24 @@ function Install-PluginTools {
     }
     $enabled = @()
     if ($settings.enabledPlugins) { $enabled = @($settings.enabledPlugins.PSObject.Properties | Where-Object { $_.Value } | ForEach-Object { $_.Name }) }
+    # Each program is offered when a plugin that needs it is enabled and the program its install runs (Via) is there.
     $needs = @(
-        @{ Cmd = 'pyright-langserver'; Plugin = 'pyright-lsp'; Install = 'npm install -g pyright' },
-        @{ Cmd = 'csharp-ls'; Plugin = 'csharp-lsp'; Install = 'dotnet tool install --global csharp-ls (needs the .NET SDK; on .NET 10 add --version 0.28.0)' },
-        @{ Cmd = 'npx'; Plugin = 'chrome-devtools-mcp'; Install = 'winget install --id OpenJS.NodeJS.LTS -e' }
+        @{ Cmd = 'npx'; Plugins = @('chrome-devtools-mcp', 'pyright-lsp'); Name = 'Node.js'; Via = 'winget'
+           Action = { Invoke-Winget 'OpenJS.NodeJS.LTS' }; Install = 'winget install --id OpenJS.NodeJS.LTS -e' },
+        @{ Cmd = 'pyright-langserver'; Plugins = @('pyright-lsp'); Name = 'pyright'; Via = 'npm'
+           Action = { $null | & npm install -g pyright }; Install = 'npm install -g pyright' },
+        @{ Cmd = 'dotnet'; Plugins = @('csharp-lsp'); Name = '.NET 10 SDK'; Via = 'winget'
+           Action = { Invoke-Winget 'Microsoft.DotNet.SDK.10' }; Install = 'winget install --id Microsoft.DotNet.SDK.10 -e' },
+        @{ Cmd = 'csharp-ls'; Plugins = @('csharp-lsp'); Name = 'csharp-ls'; Via = 'dotnet'
+           Action = { $null | & dotnet tool install --global csharp-ls --version 0.28.0 }
+           Install = 'dotnet tool install --global csharp-ls --version 0.28.0' }
     )
     foreach ($n in $needs) {
-        if (($enabled -contains "$($n.Plugin)@claude-plugins-official") -and -not (Have $n.Cmd)) {
-            Write-Warn "'$($n.Cmd)' is not on PATH: the $($n.Plugin) plugin needs it. Install it with: $($n.Install)"
+        $plugin = @($n.Plugins | Where-Object { $enabled -contains "$_@claude-plugins-official" }) | Select-Object -First 1
+        if (-not $plugin -or (Have $n.Cmd)) { continue }
+        if (Have $n.Via) { Install-Offered $n.Name $n.Cmd $n.Action }
+        if (-not (Have $n.Cmd)) {
+            Write-Warn "'$($n.Cmd)' is not on PATH: the $plugin plugin needs it. Install it with: $($n.Install)"
         }
     }
     if ($enabled -notcontains 'watch@claude-video') { return }
@@ -720,7 +777,9 @@ function Install-PluginTools {
     $hasFfmpeg = { (Have 'ffmpeg') -and (Have 'ffprobe') }
     if (-not (& $hasFfmpeg)) { Install-Package 'ffmpeg' 'Gyan.FFmpeg' 'ffmpeg' 'ffmpeg' $hasFfmpeg -Optional }
     if (-not (Have 'yt-dlp')) { Install-Package 'yt-dlp' 'yt-dlp.yt-dlp' 'yt-dlp' 'yt-dlp' { Have 'yt-dlp' } -Optional }
-    if (-not (Have 'deno')) { Install-Package 'deno' 'DenoLand.Deno' 'deno' 'deno' { Have 'deno' } -Optional }
+    if (-not (Have 'deno') -and (Confirm-Install 'deno')) {
+        Install-Package 'deno' 'DenoLand.Deno' 'deno' 'deno' { Have 'deno' } -Optional
+    }
 }
 
 # --- summary ----------------------------------------------------------------
@@ -749,6 +808,7 @@ Initialize-LocalMd
 Set-RepoIdentity
 Write-ManagedReport
 Test-PythonFromBash
+Install-Offered 'Claude Code' 'claude' { Install-Claude }
 Invoke-PluginSync
 Install-PluginTools
 Write-Summary

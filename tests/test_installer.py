@@ -4,6 +4,7 @@ pwsh on Windows. Missing interpreters are skipped. No network, no real ~/.claude
 """
 
 import json
+import os
 import re
 import subprocess
 import unittest
@@ -753,7 +754,6 @@ class InstallerScenarios:
         calls = self.sb.tool_calls()
         self.assertIn("apt-get install -y ffmpeg", calls)
         self.assertIn("pipx install yt-dlp[default,curl-cffi]", calls)
-        self.assertIn("https://docs.deno.com", result.output)
 
     def test_media_tool_install_failure_is_a_warning(self):
         self.enable(watch__claude_video=True)
@@ -778,7 +778,718 @@ class PwshTests(InstallerScenarios, unittest.TestCase):
     INTERP = "pwsh"
 
 
+# --- offers: dependencies and plugin programs -----------------------------------
+# Each missing program is offered with `Install <name>? (y/n) [y]`. The scenarios start from a checkout an
+# earlier run left (rules/local.md, git identity), so the offers are the only prompts, and from a sandbox
+# where every offered program is already installed except the ones a test hides.
+PROMPT = re.compile(r"Install ([^?\n]+)\? \(y/n\) \[y\]")
+OFFER_PLUGINS = {
+    "alpha@claude-plugins-official": True,
+    "beta@extra-market": False,
+    "chrome-devtools-mcp@claude-plugins-official": True,
+    "pyright-lsp@claude-plugins-official": True,
+    "csharp-lsp@claude-plugins-official": True,
+    "watch@claude-video": True,
+}
+OFFER_SETTINGS = {
+    "model": "opus",
+    "enabledPlugins": OFFER_PLUGINS,
+    "extraKnownMarketplaces": {
+        "extra-market": {"source": {"source": "github", "repo": "example/extra-market"}},
+        "claude-video": {"source": {"source": "github", "repo": "bradautomates/claude-video"}},
+    },
+}
+INSTALLED_PLUGINS = [pid for pid in OFFER_PLUGINS if pid != "beta@extra-market"]
+MARKETPLACES = ["claude-plugins-official", "extra-market", "claude-video"]
+# What a prompt for each program must mention, and the programs a missing one takes with it.
+OFFER_NAMES = {"claude": r"claude", "gh": r"\bgh\b|github", "node": r"node", "pyright": r"pyright",
+               "dotnet": r"\.net|dotnet", "csharp": r"csharp", "deno": r"deno", "unzip": r"unzip"}
+HIDE = {"claude": ("claude",), "gh": ("gh",), "node": ("node", "npm", "npx"), "pyright": ("pyright", "pyright-langserver"),
+        "dotnet": ("dotnet", "csharp-ls"), "csharp": ("csharp-ls",), "deno": ("deno",), "unzip": ("unzip",)}
+EVERY_OFFER = ("claude", "gh", "node", "pyright", "dotnet", "deno")
+FAILURE_WORDS = ("could not", "couldn't", "failed", "unable", "cannot", "can't")
+
+
+def offer_files():
+    return {"settings.json": json.dumps(OFFER_SETTINGS, indent=2) + "\n"}
+
+
+def prompts(result):
+    return [name.strip() for name in PROMPT.findall(result.output)]
+
+
+def calls_of(calls, name):
+    return [c for c in calls if c.split()[0] == name]
+
+
+def has_tokens(call, *tokens):
+    return all(token in call.split() for token in tokens)
+
+
+def lines_without_prompts(result):
+    """The output lines, with each prompt cut out: a prompt has no newline, so a piped run's next message
+    follows it on the same line."""
+    return [re.sub(r"(\[abc-claude\] )?Install [^?\n]+\? \(y/n\) \[y\]:? ?", "", line)
+            for line in result.output.splitlines()]
+
+
+def warned_about(result, word):
+    """A message that mentions `word` and a failure."""
+    return any(word.lower() in line.lower() and any(f in line.lower() for f in FAILURE_WORDS)
+               for line in lines_without_prompts(result))
+
+
+def same_dir(a, b):
+    return os.path.normcase(os.path.realpath(str(a))) == os.path.normcase(os.path.realpath(str(b)))
+
+
+def npm_prefix(call):
+    tokens = call.split()
+    for i, token in enumerate(tokens):
+        if token == "--prefix":
+            return tokens[i + 1]
+        if token.startswith("--prefix="):
+            return token.split("=", 1)[1]
+    return None
+
+
+class OfferHelpers:
+    INTERP = None
+    FLAVOUR = None   # "windows" (winget) or "linux" (apt, dnf)
+
+    def install(self, *args, **kwargs):
+        return self.sb.run(self.INTERP, *args, **kwargs)
+
+    def assertOk(self, result):
+        self.assertEqual(result.returncode, 0, result)
+
+    def hidden(self, missing):
+        return [name for key in missing for name in HIDE[key]]
+
+    def offer(self, missing, stdin="", args=(), env=None, **kwargs):
+        """An interactive run with the programs of `missing` uninstalled."""
+        self.sb.fake_claude(plugins=INSTALLED_PLUGINS, marketplaces=MARKETPLACES, installed="claude" not in missing)
+        if env is None:
+            env = self.sb.env_without(*self.hidden(missing))
+        return self.install(*args, stdin=stdin, env=env, **kwargs)
+
+    def rerun(self, missing, stdin="", extra_dirs=()):
+        """Another run in a new terminal: the registry PATH, and `extra_dirs` (as ~/.bashrc adds them)."""
+        env = self.sb.new_terminal(self.sb.env_without(*self.hidden(missing)), extra_dirs)
+        return self.install(stdin=stdin, env=env)
+
+    def activity(self):
+        return len(self.sb.tool_calls()), len(self.sb.web_requests()), len(self.sb.ps_calls())
+
+    def assertSecondRunQuiet(self, missing, extra_dirs=()):
+        before = self.activity()
+        result = self.rerun(missing, "n\n" * 12, extra_dirs)
+        self.assertOk(result)
+        self.assertEqual(prompts(result), [], result)
+        self.assertEqual(self.activity(), before, result)
+
+    def assertPrompted(self, result, key):
+        names = prompts(result)
+        self.assertEqual(len(names), 1, result)
+        self.assertRegex(names[0], "(?i)" + OFFER_NAMES[key])
+
+    def assertPromptedFor(self, result, *keys, allow=()):
+        """Every key has a prompt that mentions it; no prompt is for anything but the keys and `allow`."""
+        names = prompts(result)
+        for key in keys:
+            self.assertTrue(any(re.search("(?i)" + OFFER_NAMES[key], n) for n in names), (key, names, result))
+        for name in names:
+            self.assertTrue(any(re.search("(?i)" + OFFER_NAMES[key], name) for key in keys + tuple(allow)),
+                            (name, result))
+
+    def with_manager(self):
+        """Make a package manager available, for the tests that install gh."""
+
+    def assertClaudeInstallerUsed(self):
+        requests = self.sb.web_requests()
+        if self.FLAVOUR == "linux":
+            self.assertIn("https://claude.ai/install.sh", requests)
+            self.assertNotIn("https://claude.ai/install.ps1", requests)
+            return
+        self.assertIn("https://claude.ai/install.ps1", requests)
+        self.assertNotIn("https://claude.ai/install.sh", requests)
+        if self.INTERP == "sh":
+            # claude.ai/install.sh exits 1 on Git Bash: install.sh runs the PowerShell installer in a child.
+            children = self.sb.ps_calls()
+            self.assertEqual(len(children), 1, children)
+            self.assertIn("https://claude.ai/install.ps1", children[0])
+            self.assertIn("iex", children[0])
+
+    def local_bin(self):
+        return self.sb.home / ".local" / "bin"
+
+    def occurrences(self, path_value, directory):
+        return sum(1 for entry in path_value.split(os.pathsep) if entry and same_dir(entry, directory))
+
+    # --- Claude Code (before the plugin sync) ---------------------------------
+    def test_claude_yes_installs_it_and_syncs_plugins_in_the_same_run(self):
+        self.sb.serve_claude()
+        result = self.offer(["claude"], "y\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "claude")
+        self.assertClaudeInstallerUsed()
+        self.assertIn("plugin install beta@extra-market", self.sb.claude_calls())
+        self.assertIn("Installed: beta@extra-market", result.output)
+        self.assertNotIn("claude is not on PATH", result.output)
+
+    def test_claude_no_installs_nothing_and_skips_the_plugin_sync(self):
+        self.sb.serve_claude()
+        result = self.offer(["claude"], "n\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "claude")
+        self.assertEqual(self.sb.web_requests(), [])
+        self.assertEqual(self.sb.ps_calls(), [])
+        self.assertEqual(self.sb.claude_calls(), [])
+        self.assertIn("claude is not on PATH - skipping plugin sync.", result.output)
+
+    def test_claude_failed_install_warns_and_the_run_continues(self):
+        result = self.offer(["claude"], "y\n")   # nothing is served: the download fails
+        self.assertOk(result)
+        self.assertPrompted(result, "claude")
+        self.assertIn("https://claude.ai/install." + ("sh" if self.FLAVOUR == "linux" else "ps1"),
+                      self.sb.web_requests())
+        self.assertTrue(warned_about(result, "claude"), result)
+        self.assertNotRegex(result.output, r"Installed[^\n]*[Cc]laude")
+        self.assertIn("claude is not on PATH - skipping plugin sync.", result.output)
+        self.assertIn("Done with", result.output)
+
+    def test_claude_install_puts_local_bin_on_path_once(self):
+        self.sb.serve_claude()
+        result = self.offer(["claude"], "y\n")
+        self.assertOk(result)
+        paths = self.sb.claude_paths()
+        self.assertTrue(paths, result)
+        for path in paths:
+            self.assertEqual(self.occurrences(path, self.local_bin()), 1, path)
+
+    def test_claude_install_does_not_add_local_bin_when_it_is_on_path(self):
+        self.sb.serve_claude()
+        self.local_bin().mkdir(parents=True)
+        env = self.sb.env_without("claude")
+        env["PATH"] = str(self.local_bin()) + os.pathsep + env["PATH"]
+        result = self.offer(["claude"], "y\n", env=env)
+        self.assertOk(result)
+        self.assertPrompted(result, "claude")
+        paths = self.sb.claude_paths()
+        self.assertTrue(paths, result)
+        for path in paths:
+            self.assertEqual(self.occurrences(path, self.local_bin()), 1, path)
+
+    def test_claude_installed_in_local_bin_is_found_by_the_next_run(self):
+        self.sb.serve_claude()
+        result = self.offer(["claude"], "y\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "claude")
+        self.assertTrue(any(p.name.startswith("claude") for p in self.local_bin().iterdir()))
+        self.assertSecondRunQuiet(["claude"])
+
+    def test_installers_do_not_read_the_answers_typed_for_prompts(self):
+        self.with_manager()
+        self.sb.serve_claude()
+        self.offer(["claude", "gh"], "y\ny\nleft-over answer\nanother one\n")
+        reads = [(name, n) for name, n in self.sb.stdin_reads() if name.startswith("script:") or name == "powershell"
+                 or name in ("winget", "apt-get")]
+        self.assertTrue(reads, self.sb.stdin_reads())
+        self.assertEqual([r for r in reads if r[1] != 0], [])
+
+    def test_end_of_input_takes_the_default_yes(self):
+        self.with_manager()
+        self.sb.serve_claude()
+        result = self.offer(["claude", "gh"], "", timeout=120)
+        self.assertOk(result)
+        self.assertGreaterEqual(len(prompts(result)), 2, result)
+        self.assertIn("plugin install beta@extra-market", self.sb.claude_calls())
+        self.assertTrue(self.installed_gh_calls(), self.sb.tool_calls())
+
+    def test_enter_takes_the_default_yes(self):
+        self.with_manager()
+        self.sb.serve_claude()
+        result = self.offer(["claude", "gh"], "\n\n\n\n", timeout=120)
+        self.assertOk(result)
+        self.assertGreaterEqual(len(prompts(result)), 2, result)
+        self.assertIn("plugin install beta@extra-market", self.sb.claude_calls())
+        self.assertTrue(self.installed_gh_calls(), self.sb.tool_calls())
+
+    def push_enabled(self, enabled):
+        settings = dict(OFFER_SETTINGS, enabledPlugins=enabled)
+        self.sb.push_change({"settings.json": json.dumps(settings, indent=2) + "\n"})
+
+    def test_plugin_programs_are_not_offered_for_disabled_plugins(self):
+        self.push_enabled({pid: False for pid in OFFER_PLUGINS})
+        result = self.offer(list(EVERY_OFFER), "n\n" * 12)
+        self.assertOk(result)
+        self.assertPromptedFor(result, "claude", "gh")
+        self.assertEqual(len(prompts(result)), 2, result)
+
+    def test_node_is_offered_once_for_pyright_lsp_alone(self):
+        self.push_enabled({"pyright-lsp@claude-plugins-official": True})
+        result = self.offer(["node", "pyright"], "n\n" * 4)
+        self.assertOk(result)
+        self.assertPrompted(result, "node")   # pyright isn't asked: there is no npm to install it with
+        self.assertIn("'npx' is not on PATH: the pyright-lsp plugin needs it.", result.output)
+
+
+class WindowsOffers(OfferHelpers):
+    """winget is the package manager; Git Bash, Windows PowerShell and pwsh all offer the same programs."""
+    FLAVOUR = "windows"
+
+    def setUp(self):
+        if not h.IS_WINDOWS:
+            self.skipTest("winget is Windows only")
+        if h.interpreter_command(self.INTERP) is None:
+            self.skipTest(self.INTERP + " is not available here")
+        self.sb = h.Sandbox()
+        self.addCleanup(self.sb.cleanup)
+        self.sb.make_remote(files=offer_files())
+        self.sb.seed_checkout()
+        self.sb.fake_tool("winget")
+
+    def winget_call(self, package):
+        calls = [c for c in self.sb.tool_calls() if c.startswith("winget install") and package in c.split()]
+        self.assertEqual(len(calls), 1, self.sb.tool_calls())
+        self.assertIn("--id", calls[0].split())
+        return calls[0]
+
+    def installed_gh_calls(self):
+        return [c for c in self.sb.tool_calls() if c.startswith("winget install") and "GitHub.cli" in c.split()]
+
+    def test_gh_yes_installs_it_with_winget_without_user_scope(self):
+        result = self.offer(["gh"], "y\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "gh")
+        self.assertNotIn("--scope", self.winget_call("GitHub.cli"))
+        self.assertSecondRunQuiet(["gh"])
+
+    def test_node_yes_installs_it_with_winget_without_user_scope(self):
+        result = self.offer(["node"], "y\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "node")
+        self.assertNotIn("--scope", self.winget_call("OpenJS.NodeJS.LTS"))
+        self.assertNotIn("'npx' is not on PATH", result.output)
+        self.assertSecondRunQuiet(["node"])
+
+    def test_pyright_yes_installs_it_with_npm_globally(self):
+        self.sb.fake_tool("npm")
+        result = self.offer(["pyright"], "y\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "pyright")
+        calls = [c for c in calls_of(self.sb.tool_calls(), "npm") if "install" in c.split()]
+        self.assertEqual(len(calls), 1, self.sb.tool_calls())
+        self.assertTrue(has_tokens(calls[0], "pyright") and (has_tokens(calls[0], "-g") or has_tokens(calls[0], "--global")),
+                        calls[0])
+        self.assertIsNone(npm_prefix(calls[0]))
+        self.assertNotIn("'pyright-langserver' is not on PATH", result.output)
+        self.assertSecondRunQuiet(["pyright"])
+
+    def test_dotnet_yes_installs_the_sdk_then_csharp_ls_at_0_28_0(self):
+        result = self.offer(["dotnet"], "y\ny\n")
+        self.assertOk(result)
+        self.assertPromptedFor(result, "dotnet", allow=("csharp",))
+        winget = self.winget_call("Microsoft.DotNet.SDK.10")
+        self.assertNotIn("--scope", winget)
+        tool = [c for c in calls_of(self.sb.tool_calls(), "dotnet") if has_tokens(c, "tool", "install")]
+        self.assertEqual(len(tool), 1, self.sb.tool_calls())
+        self.assertTrue(has_tokens(tool[0], "csharp-ls", "0.28.0") and (has_tokens(tool[0], "-g") or has_tokens(tool[0], "--global")),
+                        tool[0])
+        calls = self.sb.tool_calls()
+        self.assertLess(calls.index(winget), calls.index(tool[0]))
+        self.assertNotIn("'csharp-ls' is not on PATH", result.output)
+        self.assertSecondRunQuiet(["dotnet"])
+
+    def test_csharp_ls_yes_with_the_sdk_installed_runs_only_the_dotnet_tool(self):
+        self.sb.fake_tool("dotnet")
+        result = self.offer(["csharp"], "y\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "csharp")
+        tool = [c for c in calls_of(self.sb.tool_calls(), "dotnet") if has_tokens(c, "tool", "install")]
+        self.assertEqual(len(tool), 1, self.sb.tool_calls())
+        self.assertTrue(has_tokens(tool[0], "csharp-ls", "0.28.0"), tool[0])
+        self.assertEqual(calls_of(self.sb.tool_calls(), "winget"), [])
+        self.assertSecondRunQuiet(["csharp"])
+
+    def test_deno_yes_installs_it_with_winget(self):
+        result = self.offer(["deno"], "y\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "deno")
+        self.winget_call("DenoLand.Deno")
+        self.assertSecondRunQuiet(["deno"])
+
+    def test_no_to_every_offer_installs_nothing(self):
+        self.sb.serve_claude()
+        result = self.offer(list(EVERY_OFFER), "n\n" * 12)
+        self.assertOk(result)
+        # pyright and csharp-ls need the program declined before them, so they may go unasked.
+        self.assertPromptedFor(result, "claude", "gh", "node", "dotnet", "deno", allow=("pyright", "csharp"))
+        self.assertEqual(self.sb.tool_calls(), [])
+        self.assertEqual(self.sb.web_requests(), [])
+        self.assertEqual(self.sb.ps_calls(), [])
+        self.assertIn("Done", result.output)
+
+    def test_yes_to_every_offer_installs_each_program_before_the_next_one_uses_it(self):
+        self.sb.serve_claude()
+        result = self.offer(list(EVERY_OFFER), "y\n" * 12)
+        self.assertOk(result)
+        for package in ("GitHub.cli", "OpenJS.NodeJS.LTS", "Microsoft.DotNet.SDK.10", "DenoLand.Deno"):
+            self.winget_call(package)
+        calls = self.sb.tool_calls()
+        npm = [c for c in calls_of(calls, "npm") if has_tokens(c, "install", "pyright")]
+        tool = [c for c in calls_of(calls, "dotnet") if has_tokens(c, "tool", "install", "csharp-ls")]
+        self.assertEqual((len(npm), len(tool)), (1, 1), calls)
+        self.assertIn("plugin install beta@extra-market", self.sb.claude_calls())
+        for program in ("pyright-langserver", "csharp-ls", "npx"):
+            self.assertNotIn("'%s' is not on PATH" % program, result.output)
+        self.assertSecondRunQuiet(list(EVERY_OFFER))
+
+    def test_package_installs_do_not_read_the_answers_typed_for_prompts(self):
+        result = self.offer(["gh"], "y\nleft-over answer\nanother one\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "gh")
+        reads = [r for r in self.sb.stdin_reads() if r[0] == "winget"]
+        self.assertTrue(reads, self.sb.stdin_reads())
+        self.assertEqual([r for r in reads if r[1] != 0], [])
+
+    def test_a_failed_install_warns_and_the_run_continues_with_the_next_offer(self):
+        self.sb.fake_tool("winget", code=1)
+        result = self.offer(["gh", "node"], "y\ny\n")
+        self.assertOk(result)
+        self.winget_call("GitHub.cli")
+        self.winget_call("OpenJS.NodeJS.LTS")
+        self.assertTrue(warned_about(result, "gh"), result)
+        self.assertTrue(warned_about(result, "node"), result)
+        self.assertIn("Done with", result.output)
+
+    def test_a_claude_installer_that_calls_exit_warns_and_the_run_continues(self):
+        # Anthropic's install.ps1 ends with exit: run in-process, it would end the whole run.
+        self.sb.serve("https://claude.ai/install.ps1", "exit 1\n", action="exit")
+        result = self.offer(["claude"], "y\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "claude")
+        self.assertTrue(warned_about(result, "claude"), result)
+        self.assertIn("claude is not on PATH - skipping plugin sync.", result.output)
+        self.assertIn("Done with", result.output)
+
+
+class ShWindowsOffers(WindowsOffers, unittest.TestCase):
+    INTERP = "sh"
+
+
+class WindowsPowerShellOffers(WindowsOffers, unittest.TestCase):
+    INTERP = "powershell"
+
+
+class PwshOffers(WindowsOffers, unittest.TestCase):
+    INTERP = "pwsh"
+
+
+class LinuxOffers(OfferHelpers, unittest.TestCase):
+    """apt and dnf systems, on Linux or on Git Bash with a fake uname."""
+    INTERP = "sh"
+    FLAVOUR = "linux"
+
+    def setUp(self):
+        if h.interpreter_command("sh") is None:
+            self.skipTest("no sh interpreter")
+        self.start(h.Sandbox())
+
+    def start(self, sandbox, uid=1000):
+        self.sb = sandbox
+        self.addCleanup(self.sb.cleanup)
+        self.sb.linux(uid=uid)
+        self.sb.make_remote(files=offer_files())
+        self.sb.seed_checkout()
+
+    def with_manager(self):
+        self.use_apt()
+
+    def use_apt(self):
+        self.sb.fake_tool("apt-get")
+        self.sb.fake_tool("sudo")
+
+    def use_dnf(self):
+        self.sb.fake_tool("dnf")
+        self.sb.fake_tool("sudo")
+
+    def installs(self, manager):
+        return [c for c in calls_of(self.sb.tool_calls(), manager) if "install" in c.split()]
+
+    def installed_gh_calls(self):
+        return [c for c in self.sb.tool_calls() if c.split()[0] in ("apt-get", "dnf") and has_tokens(c, "install", "gh")]
+
+    def test_gh_yes_on_apt(self):
+        self.use_apt()
+        result = self.offer(["gh"], "y\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "gh")
+        calls = [c for c in self.installs("apt-get") if has_tokens(c, "gh")]
+        self.assertEqual(len(calls), 1, self.sb.tool_calls())
+        self.assertIn("-y", calls[0].split())
+        self.assertIn("sudo apt-get " + calls[0].split(" ", 1)[1], self.sb.tool_calls())
+        self.assertSecondRunQuiet(["gh"])
+
+    def test_gh_yes_on_dnf(self):
+        self.use_dnf()
+        result = self.offer(["gh"], "y\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "gh")
+        calls = [c for c in self.installs("dnf") if has_tokens(c, "gh")]
+        self.assertEqual(len(calls), 1, self.sb.tool_calls())
+        self.assertIn("-y", calls[0].split())
+        self.assertSecondRunQuiet(["gh"])
+
+    def test_node_yes_on_apt_installs_the_lts_tarball_into_local(self):
+        self.use_apt()
+        self.sb.serve_node()
+        result = self.offer(["node"], "y\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "node")
+        requests = self.sb.web_requests()
+        self.assertIn(self.sb.NODE_BASE + "SHASUMS256.txt", requests)
+        self.assertIn(self.sb.NODE_BASE + "node-v24.99.0-linux-x64.tar.gz", requests)
+        self.assertEqual([c for c in self.installs("apt-get") if "nodejs" in c], [])
+        for tool in ("node", "npm", "npx"):
+            self.assertTrue((self.local_bin() / tool).is_file(), tool)
+        self.assertNotIn("'npx' is not on PATH", result.output)
+        self.assertSecondRunQuiet(["node"], extra_dirs=[self.local_bin()])
+
+    def test_node_yes_on_dnf_installs_the_package(self):
+        self.use_dnf()
+        result = self.offer(["node"], "y\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "node")
+        self.assertEqual(len([c for c in self.installs("dnf") if has_tokens(c, "nodejs")]), 1, self.sb.tool_calls())
+        self.assertEqual(self.sb.web_requests(), [])
+        self.assertNotIn("'npx' is not on PATH", result.output)
+        self.assertSecondRunQuiet(["node"])
+
+    def test_a_bad_node_download_leaves_nothing_on_path(self):
+        self.use_apt()
+        for label, kwargs in (("wrong checksum", {"checksum": False}), ("cut transfer", {"partial": True}),
+                              ("tarball missing", {"tarball": False})):
+            with self.subTest(label):
+                self.sb.serve_node(**kwargs)
+                before = len(self.sb.web_requests())
+                result = self.offer(["node"], "y\n")
+                self.assertOk(result)
+                self.assertIn(self.sb.NODE_BASE + "SHASUMS256.txt", self.sb.web_requests()[before:])
+                for tool in ("node", "npm", "npx"):
+                    self.assertFalse((self.local_bin() / tool).exists(), tool)
+                self.assertTrue(warned_about(result, "node"), result)
+                self.assertIn("Done with", result.output)
+
+    def test_pyright_yes_installs_it_with_npm_under_local(self):
+        self.sb.fake_tool("npm")
+        result = self.offer(["pyright"], "y\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "pyright")
+        calls = [c for c in calls_of(self.sb.tool_calls(), "npm") if "install" in c.split()]
+        self.assertEqual(len(calls), 1, self.sb.tool_calls())
+        self.assertTrue(has_tokens(calls[0], "pyright") and (has_tokens(calls[0], "-g") or has_tokens(calls[0], "--global")),
+                        calls[0])
+        self.assertTrue(npm_prefix(calls[0]) and same_dir(npm_prefix(calls[0]), self.sb.home / ".local"), calls[0])
+        self.assertTrue((self.local_bin() / "pyright-langserver").is_file())
+        self.assertNotIn("'pyright-langserver' is not on PATH", result.output)
+        self.assertSecondRunQuiet(["pyright"], extra_dirs=[self.local_bin()])
+
+    def test_dotnet_yes_on_apt_installs_the_sdk_then_csharp_ls(self):
+        self.use_apt()
+        result = self.offer(["dotnet"], "y\ny\n")
+        self.assertOk(result)
+        self.assertPromptedFor(result, "dotnet", allow=("csharp",))
+        self.assertEqual(len([c for c in self.installs("apt-get") if has_tokens(c, "-y", "dotnet-sdk-10.0")]), 1,
+                         self.sb.tool_calls())
+        self.assert_csharp_ls_installed(result)
+        self.assertSecondRunQuiet(["dotnet"], extra_dirs=[self.sb.home / ".dotnet" / "tools"])
+
+    def test_dotnet_yes_on_dnf_installs_the_sdk_then_csharp_ls(self):
+        self.use_dnf()
+        result = self.offer(["dotnet"], "y\ny\n")
+        self.assertOk(result)
+        self.assertEqual(len([c for c in self.installs("dnf") if has_tokens(c, "-y", "dotnet-sdk-10.0")]), 1,
+                         self.sb.tool_calls())
+        self.assert_csharp_ls_installed(result)
+
+    def assert_csharp_ls_installed(self, result):
+        calls = self.sb.tool_calls()
+        tool = [c for c in calls_of(calls, "dotnet") if has_tokens(c, "tool", "install")]
+        self.assertEqual(len(tool), 1, calls)
+        self.assertTrue(has_tokens(tool[0], "csharp-ls", "0.28.0") and (has_tokens(tool[0], "-g") or has_tokens(tool[0], "--global")),
+                        tool[0])
+        self.assertTrue((self.sb.home / ".dotnet" / "tools" / "csharp-ls").is_file())
+        self.assertNotIn("'csharp-ls' is not on PATH", result.output)
+
+    def test_csharp_ls_yes_with_the_sdk_installed_runs_only_the_dotnet_tool(self):
+        self.sb.fake_tool("dotnet")
+        result = self.offer(["csharp"], "y\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "csharp")
+        self.assert_csharp_ls_installed(result)
+
+    def test_deno_yes_installs_unzip_first_then_runs_denos_installer_without_prompts(self):
+        self.use_apt()
+        self.sb.serve_deno()
+        result = self.offer(["deno", "unzip"], "y\ny\n")
+        self.assertOk(result)
+        self.assertPromptedFor(result, "deno", allow=("unzip",))
+        self.assertIn("https://deno.land/install.sh", self.sb.web_requests())
+        calls = self.sb.tool_calls()
+        unzip = [c for c in self.installs("apt-get") if has_tokens(c, "unzip")]
+        script = [c for c in calls if re.match(r"script:deno CI=1 .*--no-modify-path", c)]
+        self.assertEqual((len(unzip), len(script)), (1, 1), calls)
+        self.assertLess(calls.index(unzip[0]), calls.index(script[0]))
+        self.assertTrue((self.sb.home / ".deno" / "bin" / "deno").is_file())
+        self.assertSecondRunQuiet(["deno", "unzip"], extra_dirs=[self.sb.home / ".deno" / "bin"])
+
+    def test_deno_yes_on_dnf_with_unzip_installed_installs_no_package(self):
+        self.use_dnf()
+        self.sb.fake_tool("unzip")
+        self.sb.serve_deno()
+        result = self.offer(["deno"], "y\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "deno")
+        calls = self.sb.tool_calls()
+        self.assertEqual([c for c in calls if c.split()[0] in ("dnf", "sudo")], [], calls)
+        self.assertEqual(len([c for c in calls if re.match(r"script:deno CI=1 .*--no-modify-path", c)]), 1, calls)
+
+    def test_python_is_python3_is_installed_on_apt_without_a_prompt(self):
+        self.use_apt()
+        result = self.offer([], "", env=self.sb.env_without("python"))
+        self.assertOk(result)
+        self.assertEqual(prompts(result), [], result)
+        calls = [c for c in self.installs("apt-get") if has_tokens(c, "-y", "python-is-python3")]
+        self.assertEqual(len(calls), 1, self.sb.tool_calls())
+        self.assertIn("python resolves: Python ", result.output)
+
+    def test_no_to_every_offer_installs_nothing(self):
+        self.use_apt()
+        self.sb.serve_claude()
+        self.sb.serve_deno()
+        self.sb.serve_node()
+        result = self.offer(list(EVERY_OFFER), "n\n" * 12)
+        self.assertOk(result)
+        for key in ("claude", "gh", "node", "dotnet", "deno"):
+            self.assertTrue(any(re.search("(?i)" + OFFER_NAMES[key], n) for n in prompts(result)), (key, result))
+        self.assertEqual(self.sb.tool_calls(), [])
+        self.assertEqual(self.sb.web_requests(), [])
+        self.assertIn("Done", result.output)
+
+    def test_yes_to_every_offer_then_a_second_run_changes_nothing(self):
+        self.use_apt()
+        self.sb.serve_claude()
+        self.sb.serve_deno()
+        self.sb.serve_node()
+        self.sb.fake_tool("unzip")
+        result = self.offer(list(EVERY_OFFER), "y\n" * 12)
+        self.assertOk(result)
+        calls = self.sb.tool_calls()
+        self.assertEqual(len([c for c in self.installs("apt-get") if has_tokens(c, "gh")]), 1, calls)
+        self.assertEqual(len([c for c in self.installs("apt-get") if has_tokens(c, "dotnet-sdk-10.0")]), 1, calls)
+        self.assertEqual(len([c for c in calls_of(calls, "npm") if has_tokens(c, "install", "pyright")]), 1, calls)
+        self.assertEqual(len([c for c in calls_of(calls, "dotnet") if has_tokens(c, "tool", "install", "csharp-ls")]), 1, calls)
+        self.assertEqual(len([c for c in calls if c.startswith("script:deno CI=1")]), 1, calls)
+        self.assertIn("plugin install beta@extra-market", self.sb.claude_calls())
+        for program in ("pyright-langserver", "csharp-ls", "npx"):
+            self.assertNotIn("'%s' is not on PATH" % program, result.output)
+        self.assertSecondRunQuiet(list(EVERY_OFFER) + ["unzip"], extra_dirs=[
+            self.local_bin(), self.sb.home / ".deno" / "bin", self.sb.home / ".dotnet" / "tools"])
+
+    def test_without_a_package_manager_the_command_is_printed_and_the_run_goes_on(self):
+        self.sb.serve_claude()
+        result = self.offer(["claude", "gh"], "y\ny\n")
+        self.assertOk(result)
+        self.assertIn("plugin install beta@extra-market", self.sb.claude_calls())
+        self.assertEqual([c for c in self.sb.tool_calls() if not c.startswith("script:")], [])
+        self.assertTrue(any("gh" in line.lower() and "install" in line.lower() for line in lines_without_prompts(result)),
+                        result)
+
+    def test_non_root_without_sudo_prints_the_command_and_installs_nothing(self):
+        self.sb.fake_tool("apt-get")
+        self.sb.serve_claude()
+        result = self.offer(["claude", "gh"], "y\ny\n")
+        self.assertOk(result)
+        self.assertIn("plugin install beta@extra-market", self.sb.claude_calls())
+        self.assertEqual(self.installs("apt-get"), [])
+        self.assertTrue(any("gh" in line.lower() and "install" in line.lower() for line in lines_without_prompts(result)),
+                        result)
+
+    def test_root_installs_without_sudo(self):
+        self.sb.linux(uid=0)
+        self.sb.fake_tool("apt-get")
+        result = self.offer(["gh"], "y\n")
+        self.assertOk(result)
+        self.assertEqual(len([c for c in self.installs("apt-get") if has_tokens(c, "gh")]), 1, self.sb.tool_calls())
+        self.assertEqual(calls_of(self.sb.tool_calls(), "sudo"), [])
+
+    def test_package_installs_do_not_read_the_answers_typed_for_prompts(self):
+        self.use_apt()
+        result = self.offer(["gh"], "y\nleft-over answer\nanother one\n")
+        self.assertOk(result)
+        reads = [r for r in self.sb.stdin_reads() if r[0] == "apt-get"]
+        self.assertTrue(reads, self.sb.stdin_reads())
+        self.assertEqual([r for r in reads if r[1] != 0], [])
+
+    # --- hostile: closed stdin, a failing download in a pipe, a home with a space ---
+    def test_closed_stdin_takes_the_default_yes(self):
+        self.use_apt()
+        result = self.offer(["gh"], close_stdin=True, timeout=60)
+        self.assertOk(result)
+        self.assertEqual(len(self.installed_gh_calls()), 1, result)
+
+    def test_a_failed_download_piped_into_a_shell_is_not_reported_as_installed(self):
+        self.use_apt()
+        self.sb.fake_tool("unzip")
+        result = self.offer(["deno"], "y\n")   # deno.land isn't served: curl fails, the empty script exits 0
+        self.assertOk(result)
+        self.assertIn("https://deno.land/install.sh", self.sb.web_requests())
+        self.assertFalse((self.sb.home / ".deno" / "bin" / "deno").exists())
+        self.assertNotRegex(result.output, r"Installed[^\n]*deno")
+        self.assertTrue(warned_about(result, "deno"), result)
+        self.assertIn("Done with", result.output)
+
+    def test_a_home_with_a_space_gets_node_and_pyright(self):
+        self.start(h.Sandbox(spaced=True))
+        self.use_apt()
+        self.sb.serve_node()
+        result = self.offer(["node", "pyright"], "y\ny\n")
+        self.assertOk(result)
+        self.assertEqual(len(prompts(result)), 2, result)
+        for tool in ("node", "npm", "npx", "pyright", "pyright-langserver"):
+            self.assertTrue((self.local_bin() / tool).is_file(), tool)
+        for program in ("pyright-langserver", "npx"):
+            self.assertNotIn("'%s' is not on PATH" % program, result.output)
+
+
+class CmpAbsentTests(unittest.TestCase):
+    def test_settings_restore_does_not_need_cmp(self):
+        if h.interpreter_command("sh") is None:
+            self.skipTest("no sh interpreter")
+        sb = h.Sandbox()
+        self.addCleanup(sb.cleanup)
+        sb.make_remote()
+        sb.fake_claude(plugins=["alpha@claude-plugins-official"])
+        env = sb.env_without("cmp")
+        first = sb.run("sh", "--yes", env=env)
+        self.assertEqual(first.returncode, 0, first)
+        self.assertIn("Restored settings.json", first.output)   # the fake CLI rewrote it
+        second = sb.run("sh", "--yes", env=env)
+        self.assertEqual(second.returncode, 0, second)
+        self.assertNotIn("Restored", second.output)             # nothing changed it
+
+
 class StaticChecks(unittest.TestCase):
+    def test_readme_starts_with_the_distro_commands_and_drops_the_by_hand_steps(self):
+        text = (h.REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        first_block = re.search(r"```[a-z]*\n(.*?)```", text, re.DOTALL).group(1)
+        self.assertIn("sudo apt update && sudo apt install -y git curl", first_block)
+        self.assertIn("sudo dnf install -y git", first_block)
+        self.assertNotIn("You need [Claude Code]", text)
+        self.assertNotIn("| Program | Needed for | Install |", text)
+        self.assertNotIn("npm install -g pyright", text)
+
     def test_install_ps1_is_ascii_lf_without_bom(self):
         data = (h.REPO_ROOT / "install.ps1").read_bytes()
         self.assertFalse(data.startswith(b"\xef\xbb\xbf"), "install.ps1 has a BOM")
