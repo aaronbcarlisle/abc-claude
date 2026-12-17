@@ -39,7 +39,7 @@ class ModelAdvisorTest(unittest.TestCase):
         payload = {"session_id": session, "transcript_path": "", "cwd": self.home,
                    "hook_event_name": event, **fields}
         clean = {k: v for k, v in os.environ.items()
-                 if k not in ("ANTHROPIC_MODEL", "CLAUDE_EFFORT", "CLAUDE_AUTOPILOT", "MODEL_ADVISOR")}
+                 if k not in ("CLAUDE_PID", "CLAUDE_AUTOPILOT", "MODEL_ADVISOR")}
         clean.update(HOME=self.home, USERPROFILE=self.home,
                      MODEL_ADVISOR_STATE_DIR=os.path.join(self.home, "state"), **(env or {}))
         proc = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True,
@@ -95,18 +95,21 @@ class ModelAdvisorTest(unittest.TestCase):
 
     def test_silent_when_model_and_effort_match(self):
         self.start(model="claude-fable-5-2")
-        self.assertIsNone(self.prompt(PLAN, effort={"level": "xhigh"}))
+        self.run_hook("Stop", effort={"level": "xhigh"})
+        self.assertIsNone(self.prompt(PLAN))
 
     def test_effort_only_mismatch_is_a_note(self):
         self.start(model="claude-fable-5-2")
-        out = self.prompt(PLAN, effort={"level": "high"})
+        self.run_hook("Stop", effort={"level": "high"})
+        out = self.prompt(PLAN)
         self.assertEqual(out["systemMessage"],
                          "Model advisor: fable at xhigh may suit this better than fable at high (/effort xhigh).")
 
     def test_model_switch_updates_the_current_model(self):
         self.start(model="claude-haiku-5-5")
         self.run_hook("PostModelSwitch", from_model="claude-haiku-5-5", to_model="claude-fable-5-2")
-        self.assertIsNone(self.prompt(PLAN, effort={"level": "xhigh"}))
+        self.run_hook("Stop", effort={"level": "xhigh"})
+        self.assertIsNone(self.prompt(PLAN))
 
     def test_effort_seen_at_stop_is_used(self):
         self.start(model="claude-fable-5-2")
@@ -114,9 +117,77 @@ class ModelAdvisorTest(unittest.TestCase):
         self.assertIsNone(self.prompt("/clear"))  # skipped, not advised
         self.assertIsNone(self.prompt(PLAN))
 
-    def test_falls_back_to_settings_without_a_session_start(self):
-        out = self.prompt(PLAN)
-        self.assertIn("than opus at medium", out["systemMessage"])
+    def test_silent_when_the_model_is_unknown(self):
+        self.assertIsNone(self.prompt(PLAN))
+
+    def test_clear_keeps_the_process_model_and_effort(self):
+        pid = {"CLAUDE_PID": "4242"}
+        self.start(model="claude-fable-5-2", env=pid)
+        self.run_hook("Stop", effort={"level": "xhigh"}, env=pid)
+        self.run_hook("SessionStart", session="s2", source="clear", env=pid)
+        self.assertIsNone(self.prompt(PLAN, session="s2", env=pid))
+        out = self.prompt(IMPLEMENT, session="s2", env=pid)
+        self.assertIn("than fable at xhigh", out["systemMessage"])
+
+    def test_processes_keep_separate_models(self):
+        self.start(model="claude-fable-5-2", env={"CLAUDE_PID": "1"})
+        self.run_hook("SessionStart", session="s2", source="startup", model="claude-opus-5-5", env={"CLAUDE_PID": "2"})
+        self.run_hook("SessionStart", session="s3", source="clear", env={"CLAUDE_PID": "1"})
+        self.assertIn("on fable", self.prompt(IMPLEMENT, session="s3", env={"CLAUDE_PID": "1"})["reason"])
+
+    def test_a_new_process_does_not_inherit_a_reused_pid(self):
+        pid = {"CLAUDE_PID": "4242"}
+        self.start(model="claude-haiku-5-5", env=pid)
+        self.run_hook("SessionStart", session="s2", source="startup", env=pid)
+        self.assertIsNone(self.prompt(PLAN, session="s2", env=pid))
+
+    def test_a_resumed_process_does_not_inherit_a_reused_pid(self):
+        pid = {"CLAUDE_PID": "4242"}
+        self.start(model="claude-haiku-5-5", env=pid)
+        self.run_hook("Stop", effort={"level": "low"}, env=pid)
+        self.run_hook("SessionStart", session="s2", source="resume", model="claude-opus-5-5", env=pid)
+        self.assertIn("than opus at medium", self.prompt(PLAN, session="s2", env=pid)["systemMessage"])
+
+    def test_resuming_inside_a_process_keeps_its_model(self):
+        pid = {"CLAUDE_PID": "4242"}
+        self.start(model="claude-haiku-5-5", env=pid)
+        self.run_hook("SessionStart", session="s2", source="resume", env=pid)
+        self.assertEqual(self.prompt(PLAN, session="s2", env=pid)["decision"], "block")
+
+    def test_a_process_in_use_is_not_pruned(self):
+        self.start(model="claude-haiku-5-5")
+        self.run_hook("Stop", effort={"level": "high"})
+        os.utime(os.path.join(self.home, "state", "s1.process.json"), (0, 0))
+        self.run_hook("Stop", effort={"level": "high"})
+        self.run_hook("SessionStart", session="s2", source="startup", model="claude-opus-5-5")
+        self.assertEqual(self.prompt(PLAN)["decision"], "block")
+
+    def test_task_notifications_are_ignored(self):
+        self.start(model="claude-haiku-5-5")
+        self.assertIsNone(self.prompt("<task-notification>\n<summary>Plan review done, design reviewed</summary>\n"
+                                      "</task-notification>"))
+        self.assertEqual(self.prompt(PLAN)["decision"], "block")
+
+    def test_pasted_and_typed_pickups_are_judged_by_their_task(self):
+        pickup = "/pickup " + PLAN
+        pasted = '\n\n<pasted_content id="4cbb">\n%s\n</pasted_content id="4cbb">\n' % pickup
+        for session, text in (("typed", pickup), ("pasted", pasted), ("newline", "/pickup\n" + PLAN),
+                              ("path", "/pickup /c/dev/app/notes.md: " + PLAN)):
+            with self.subTest(session):
+                self.start(model="claude-haiku-5-5", session=session)
+                self.assertIn("/model fable", self.prompt(text, session=session)["reason"])
+
+    def test_a_pasted_slash_command_is_ignored(self):
+        self.start(model="claude-haiku-5-5")
+        self.assertIsNone(self.prompt('<pasted_content id="1">\n/land %s\n</pasted_content id="1">' % PLAN))
+
+    def test_the_first_named_workflow_beats_keyword_counts(self):
+        self.start(model="claude-haiku-5-5")
+        out = self.prompt("Continue docs/plans/design.md subagent-driven; review the plan, then superpowers:brainstorming")
+        self.assertIn("sonnet at high", out["systemMessage"])
+        self.start(model="claude-sonnet-5-5")
+        out = self.prompt("Use superpowers:brainstorming to settle what to build, add, test and fix")
+        self.assertIn("fable at xhigh", out["reason"])
 
     def test_downgrade_is_suggested_too(self):
         self.start(model="claude-fable-5-2")
@@ -141,13 +212,9 @@ class ModelAdvisorTest(unittest.TestCase):
 
     def test_no_effort_step_when_already_at_that_level(self):
         self.start(model="claude-opus-5-5")
-        out = self.prompt(IMPLEMENT, effort={"level": "high"})
+        self.run_hook("Stop", effort={"level": "high"})
+        out = self.prompt(IMPLEMENT)
         self.assertIn("(/model sonnet).", out["systemMessage"])
-
-    def test_effort_seen_at_stop_beats_the_launch_environment(self):
-        self.start(model="claude-fable-5-2")
-        self.run_hook("Stop", effort={"level": "xhigh"})
-        self.assertIsNone(self.prompt(PLAN, env={"CLAUDE_EFFORT": "medium"}))
 
     def test_model_switch_drops_the_old_models_effort(self):
         self.settings({"modelSettings": {"claude-sonnet-5-5": {"effortLevel": "high"}}})
@@ -155,11 +222,6 @@ class ModelAdvisorTest(unittest.TestCase):
         self.run_hook("Stop", effort={"level": "xhigh"})
         self.run_hook("PostModelSwitch", to_model="claude-sonnet-5-5")
         self.assertIsNone(self.prompt(IMPLEMENT))
-
-    def test_alias_takes_the_newest_versions_effort(self):
-        self.settings({"model": "opus", "modelSettings": {
-            "claude-opus-5-9": {"effortLevel": "medium"}, "claude-opus-5-10": {"effortLevel": "low"}}})
-        self.assertIn("than opus at low", self.prompt(PLAN)["systemMessage"])
 
     def test_silent_cases(self):
         self.start(model="claude-haiku-5-5")
@@ -174,7 +236,6 @@ class ModelAdvisorTest(unittest.TestCase):
         self.start(model="claude-haiku-5-5")
         self.assertIsNone(self.prompt(RENAME))
         self.run_hook("SessionStart", source="clear")
-        self.run_hook("PostModelSwitch", to_model="claude-haiku-5-5")
         self.assertEqual(self.prompt(PLAN)["decision"], "block")
 
     def test_garbage_input_is_silent(self):

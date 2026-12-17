@@ -11,7 +11,9 @@ which one to switch to. A hook can't switch the model; the owner does, with
 The tiers and their keywords are the table in rules/model-tiers.md: planning,
 design and review go to Fable at xhigh; risky or tangled work (debugging,
 migrations, refactors) to Opus at xhigh; implementation to Sonnet at high;
-mechanical sweeps (renames, typos, bumps) to Haiku.
+mechanical sweeps (renames, typos, bumps) to Haiku. A workflow named in the prompt
+(WORKFLOWS) decides before any keyword count: a pickup prompt is full of status and
+acceptance text whose keywords say little about the task.
 
 How it speaks:
 - Block: only on the session's first prompt, and only when the suggested model
@@ -23,15 +25,18 @@ How it speaks:
   suggestion. Switching mid-session re-sends the whole context to the new
   model, so later prompts never block.
 
-UserPromptSubmit input carries no model, so the model comes from SessionStart's
-`model` and PostModelSwitch's `to_model`, kept in a per-session state file, else
-`model` in ~/.claude/settings.json. Effort comes from the input's `effort`,
-the level the last Stop saw (cleared by a model switch), $CLAUDE_EFFORT, else
-the settings file.
+UserPromptSubmit input carries no model, and SessionStart leaves it out after
+/clear. The model belongs to the Claude Code process, whose CLAUDE_PID survives
+/clear, so it is kept per process: from SessionStart's `model` and
+PostModelSwitch's `to_model`. Effort is the level the last Stop saw (cleared by a
+model switch), else the settings file. With no known model the hook stays quiet:
+settings.json holds the default for new sessions, not this session's model.
 
-Silent in subagents, in autopilot runs (CLAUDE_AUTOPILOT=1), for slash commands
-and very short prompts (which don't count toward the first prompt), when MODEL_ADVISOR=off, and on any error. State lives
-in ~/.claude/state/model-advisor/ (override with MODEL_ADVISOR_STATE_DIR).
+Silent in subagents, in autopilot runs (CLAUDE_AUTOPILOT=1), when
+MODEL_ADVISOR=off, and on any error. Also silent, without counting toward the
+first prompt, for task notifications, very short prompts and slash commands;
+/pickup is the exception, typed or pasted, and is judged by the task after it.
+State lives in ~/.claude/state/model-advisor/ (override with MODEL_ADVISOR_STATE_DIR).
 
 Tests: python -m unittest discover -s tests (from the repo root)
 """
@@ -52,6 +57,8 @@ STATE_TTL = 14 * 24 * 3600
 TIERS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                           "rules", "model-tiers.md")
 SUFFIX = r"(?:e|es|s|d|ed|ing)?"
+WORKFLOWS = re.compile(r"(?P<fable>superpowers:(?:brainstorming|writing-plans))|(?P<sonnet>subagent-driven)", re.I)
+PASTE_TAG = re.compile(r"</?pasted_content\b[^>]*>")
 
 
 def keyword_pattern(words):
@@ -127,57 +134,59 @@ def user_settings():
         return {}
 
 
-def version(model_id):
-    return tuple(int(n) for n in re.findall(r"\d+", model_id))
-
-
 def family(model):
     model = (model or "").lower()
     return next((f for f in FAMILIES if f in model), None)
 
 
 def settings_effort(settings, model):
-    """effortLevel for `model` from modelSettings, else the global one. The longest key inside
-    the model id wins; an alias such as `opus` takes its family's newest key."""
+    """effortLevel for `model` from modelSettings (the longest key inside the model id
+    wins), else the global one."""
     per_model = settings.get("modelSettings") or {}
-    keys = sorted((k for k in per_model if model and k in model), key=len, reverse=True)
-    if not keys and family(model):
-        keys = sorted((k for k in per_model if family(k) == family(model)), key=version, reverse=True)
-    for key in keys:
+    for key in sorted((k for k in per_model if k in model), key=len, reverse=True):
         level = (per_model[key] or {}).get("effortLevel")
         if level:
             return level
     return settings.get("effortLevel")
 
 
-def classify(prompt):
-    """(family, effort, hits) for the tier with the most keyword hits, or None. A tie goes
-    to the cheaper tier, so a passing "plan" or "review" doesn't escalate a small task."""
+def task_text(prompt):
+    """The part of the prompt that describes the owner's task, or None if there is none to judge."""
+    if prompt.lstrip().startswith("<task-notification>"):
+        return None
+    text, pickup = re.subn(r"^/pickup\s+", "", PASTE_TAG.sub("", prompt).strip())
+    if (text.startswith("/") and not pickup) or len(text.split()) < MIN_WORDS:
+        return None
+    return text
+
+
+def classify(text):
+    """(family, effort, hits): the tier of the first workflow named, else the one with the most
+    keyword hits, or None. A tie goes to the cheaper tier, so a passing "plan" or "review"
+    doesn't escalate a small task."""
+    tiers = load_tiers()
+    named = WORKFLOWS.search(text)
+    if named:
+        return next((fam, effort, BLOCK_HITS) for fam, effort, _ in tiers if fam == named.lastgroup)
     best = None
-    for fam, effort, pattern in load_tiers():
-        hits = len(pattern.findall(prompt))
+    for fam, effort, pattern in tiers:
+        hits = len(pattern.findall(text))
         if hits > (best[2] if best else 0):
             best = (fam, effort, hits)
     return best
 
 
-def current(data, state, settings):
-    model = state.get("model") or os.environ.get("ANTHROPIC_MODEL") or settings.get("model")
-    effort = ((data.get("effort") or {}).get("level") or state.get("effort")
-              or os.environ.get("CLAUDE_EFFORT") or settings_effort(settings, model))
-    return model, effort
-
-
-def advise(data, state):
-    prompt = (data.get("prompt") or "").strip()
-    if prompt.startswith("/") or len(prompt.split()) < MIN_WORDS:
+def advise(prompt, state, process):
+    text = task_text(prompt)
+    if not text:
         return None
     state["prompts"] = state.get("prompts", 0) + 1
-    suggestion = classify(prompt)
-    model, effort = current(data, state, user_settings())
+    suggestion = classify(text)
+    model = process.get("model")
     have = family(model)
     if not suggestion or not have:
         return None
+    effort = process.get("effort") or settings_effort(user_settings(), model)
     want, want_effort, hits = suggestion
     model_differs = want != have
     effort_differs = bool(want_effort and effort and want_effort != effort)
@@ -216,33 +225,38 @@ def main():
     if not session or data.get("agent_id"):
         return
     event = data.get("hook_event_name")
-    state = load_state(session)
+    process_key = "pid-" + os.environ["CLAUDE_PID"] if os.environ.get("CLAUDE_PID") else session + ".process"
+    process = load_state(process_key)
 
     if event == "SessionStart":
         if data.get("source") in ("startup", "clear"):
-            state = {}
+            save_state(session, {})
+        # An earlier process may have had this PID. A resume can also happen inside this
+        # process, so without a model to replace it the known one stays.
+        if data.get("source") == "startup" or (data.get("source") == "resume" and data.get("model")):
+            process = {}
         if data.get("model"):
-            state["model"] = data["model"]
+            process["model"] = data["model"]
+        save_state(process_key, process)
+        prune()
     elif event == "PostModelSwitch":
         if data.get("to_model"):
-            state["model"] = data["to_model"]
-            state.pop("effort", None)   # the new model's own effort applies until the next Stop
+            # The new model's own effort applies until the next Stop.
+            save_state(process_key, {"model": data["to_model"]})
     elif event == "Stop":
         level = (data.get("effort") or {}).get("level")
-        if not level or level == state.get("effort"):
-            return
-        state["effort"] = level
+        if level and level != process.get("effort"):
+            process["effort"] = level
+            save_state(process_key, process)
+        elif process:
+            os.utime(state_path(process_key))   # still in use, so prune() must keep it
     elif event == "UserPromptSubmit":
-        out = advise(data, state)
+        state = load_state(session)
+        out = advise(data.get("prompt") or "", state, process)
         if out:
             print(json.dumps(out))
             sys.stdout.flush()
-    else:
-        return
-
-    save_state(session, state)
-    if event == "SessionStart":
-        prune()
+        save_state(session, state)
 
 
 if __name__ == "__main__":

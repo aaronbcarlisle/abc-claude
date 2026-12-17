@@ -2,7 +2,7 @@
 
 Which model and effort level fits which kind of work, for the main session and for subagent dispatches (`model:` on the call). A repo's own agent roster takes precedence.
 
-`hooks/model_advisor.py` reads the table below to suggest a switch before a task starts: keep its columns, keep one tier per row from cheapest to strongest, and keep keywords as comma-separated words or short phrases (each also matches its -s, -es, -ed and -ing forms).
+`hooks/model_advisor.py` reads the table below to suggest a switch before a task starts: keep its columns, keep one tier per row from cheapest to strongest, and keep keywords as comma-separated words or short phrases (each also matches its -s, -es, -ed and -ing forms). A workflow the prompt names decides first: `superpowers:brainstorming` or `superpowers:writing-plans` means fable, `subagent-driven` means sonnet.
 
 | Model | Effort | Use for | Keywords |
 |---|---|---|---|
