@@ -39,7 +39,7 @@ class ModelAdvisorTest(unittest.TestCase):
         payload = {"session_id": session, "transcript_path": "", "cwd": self.home,
                    "hook_event_name": event, **fields}
         clean = {k: v for k, v in os.environ.items()
-                 if k not in ("CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_AUTOPILOT", "MODEL_ADVISOR")}
+                 if k not in ("CLAUDE_PID", "CLAUDE_AUTOPILOT", "MODEL_ADVISOR")}
         clean.update(HOME=self.home, USERPROFILE=self.home,
                      MODEL_ADVISOR_STATE_DIR=os.path.join(self.home, "state"), **(env or {}))
         proc = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True,

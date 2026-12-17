@@ -227,7 +227,6 @@ def main():
     if not session or data.get("agent_id"):
         return
     event = data.get("hook_event_name")
-    state = load_state(session)
     process_key = "pid-" + os.environ["CLAUDE_PID"] if os.environ.get("CLAUDE_PID") else session + ".process"
     process = load_state(process_key)
 
@@ -250,6 +249,7 @@ def main():
             process["effort"] = level
             save_state(process_key, process)
     elif event == "UserPromptSubmit":
+        state = load_state(session)
         out = advise(data.get("prompt") or "", state, process)
         if out:
             print(json.dumps(out))
