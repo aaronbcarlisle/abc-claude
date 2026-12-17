@@ -102,7 +102,11 @@ function Add-SessionPath([string[]]$Dirs) {
 }
 
 # The offered installers put programs here: on PATH before the checks, so a re-run finds them.
-Add-SessionPath @((Join-Path $UserHome '.local\bin'), (Join-Path $UserHome '.dotnet\tools'))
+# Only for this run: Write-Summary says when a new terminal may lack ~\.local\bin.
+$StartPath = $env:Path
+$LocalBin = Join-Path $UserHome '.local\bin'
+$script:LocalBinNote = $false
+Add-SessionPath @($LocalBin, (Join-Path $UserHome '.dotnet\tools'))
 
 if ($Help) {
     Write-Host 'Usage: powershell -ExecutionPolicy Bypass -File install.ps1 [-Yes] [-Prune] [-Force]'
@@ -129,14 +133,21 @@ function Invoke-Winget($Id) {
     $null | & winget install --id $Id -e --source winget --accept-source-agreements --accept-package-agreements
 }
 
-# Ask, then run $Action without stdin to install $Name. $Cmd being found decides, and a
-# failure only warns.
-function Install-Offered($Name, $Cmd, [scriptblock]$Action) {
-    if ((Have $Cmd) -or -not (Confirm-Install $Name)) { return }
+# Unless $Cmd is found, ask, then run $Action without stdin to install $Name. $Cmd being found
+# decides. $Why, if set, is the one warning for a declined or failed install.
+function Install-Offered($Name, $Cmd, [scriptblock]$Action, $Why = '') {
+    if (Have $Cmd) { return }
+    if (-not (Confirm-Install $Name)) {
+        if ($Why) { Write-Warn $Why }
+        return
+    }
     $problem = ''
     try { & $Action | Out-Host } catch { $problem = ": $_" }
     Update-SessionPath
-    if (Have $Cmd) { Write-Info "Installed '$Name'." } else { Write-Warn "Could not install '$Name'$problem." }
+    if (-not (Have $Cmd)) { Write-Warn (("Could not install '$Name'$problem. $Why").Trim()); return }
+    Write-Info "Installed '$Name'."
+    $dir = Split-Path -Parent @(Get-Command $Cmd)[0].Source
+    if ($dir -eq $LocalBin -and ($StartPath -split ';') -notcontains $LocalBin) { $script:LocalBinNote = $true }
 }
 
 # Anthropic's installer ends with exit, which would end this run too, so it runs in a
@@ -195,12 +206,9 @@ function Install-Deps {
         $script:Py = Find-Python
     }
     if (-not (Have 'gh')) {
-        Install-Offered 'gh' 'gh' { Invoke-Winget 'GitHub.cli' }
-        if (Have 'gh') {
-            Write-Info 'Sign in to GitHub with: gh auth login'
-        } else {
-            Write-Warn "'gh' is not on PATH: /land, the PR review loop and the merge checks need it. Install it with: winget install --id GitHub.cli -e"
-        }
+        Install-Offered 'gh' 'gh' { Invoke-Winget 'GitHub.cli' } `
+            "'gh' is not on PATH: /land, the PR review loop and the merge checks need it. Install it with: winget install --id GitHub.cli -e"
+        if (Have 'gh') { Write-Info 'Sign in to GitHub with: gh auth login' }
     }
 }
 
@@ -767,10 +775,8 @@ function Install-PluginTools {
     foreach ($n in $needs) {
         $plugin = @($n.Plugins | Where-Object { $enabled -contains "$_@claude-plugins-official" }) | Select-Object -First 1
         if (-not $plugin -or (Have $n.Cmd)) { continue }
-        if (Have $n.Via) { Install-Offered $n.Name $n.Cmd $n.Action }
-        if (-not (Have $n.Cmd)) {
-            Write-Warn "'$($n.Cmd)' is not on PATH: the $plugin plugin needs it. Install it with: $($n.Install)"
-        }
+        $why = "'$($n.Cmd)' is not on PATH: the $plugin plugin needs it. Install it with: $($n.Install)"
+        if (Have $n.Via) { Install-Offered $n.Name $n.Cmd $n.Action $why } else { Write-Warn $why }
     }
     if ($enabled -notcontains 'watch@claude-video') { return }
     # ffprobe comes in the ffmpeg package, and the plugin needs both.
@@ -794,6 +800,9 @@ function Write-Summary {
             Write-Info 'Local-only files to review (commit them or delete them):'
             foreach ($f in $localOnly) { Write-Host "    $f" }
         }
+    }
+    if ($script:LocalBinNote) {
+        Write-Info "$LocalBin was not on PATH when this run started. A new terminal finds it if Anthropic's installer added it to your user Path; if not, add it there (search Start for 'Edit environment variables for your account')."
     }
     if ($script:Warnings -gt 0) { Write-Info "Done with $($script:Warnings) warning(s)." } else { Write-Info 'Done.' }
 }

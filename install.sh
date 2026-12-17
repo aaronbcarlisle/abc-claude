@@ -63,6 +63,9 @@ esac
 on_path() { case ":$PATH:" in *":$1:"*) return 0 ;; esac; return 1; }
 
 # The offered installers put programs here: on PATH before the checks, so a re-run finds them.
+# Only for this run: summary() names the ones a new terminal may lack.
+START_PATH=$PATH
+NEW_PATH_DIRS=""
 for dir in "$HOME/.dotnet/tools" "$HOME/.deno/bin" "$HOME/.local/bin"; do
     on_path "$dir" || PATH=$dir:$PATH
 done
@@ -81,17 +84,34 @@ ask() {
     if [ -n "$reply" ]; then printf '%s\n' "$reply"; else printf '%s\n' "$2"; fi
 }
 
-# offer NAME PROGRAM COMMAND... - unless PROGRAM is on PATH, ask, then run COMMAND without stdin to
-# install NAME. PROGRAM being found decides, since a failed download piped into a shell exits 0.
+# offer NAME PROGRAM WHY COMMAND... - unless PROGRAM is on PATH, ask, then run COMMAND without stdin
+# to install NAME. PROGRAM being found decides, since a failed download piped into a shell exits 0.
+# WHY, if not empty, is the one warning for a declined or failed install.
 offer() {
     if have "$2"; then return 0; fi
-    case "$(ask "Install $1? (y/n)" y)" in
+    offer_name=$1; offer_program=$2; offer_why=$3; shift 3
+    case "$(ask "Install $offer_name? (y/n)" y)" in
         [Yy]*) ;;
-        *) return 0 ;;
+        *)
+            if [ -n "$offer_why" ]; then warn "$offer_why"; fi
+            return 0 ;;
     esac
-    offer_name=$1; offer_program=$2; shift 2
     "$@" </dev/null || :
-    if have "$offer_program"; then info "Installed '$offer_name'."; else warn "Could not install '$offer_name'."; fi
+    if ! have "$offer_program"; then
+        warn "Could not install '$offer_name'.${offer_why:+ $offer_why}"
+        return 0
+    fi
+    info "Installed '$offer_name'."
+    offer_dir=$(command -v "$offer_program")
+    offer_dir=${offer_dir%/*}
+    for dir in "$HOME/.local/bin" "$HOME/.deno/bin" "$HOME/.dotnet/tools"; do
+        if [ "$offer_dir" = "$dir" ]; then
+            case ":$START_PATH:$NEW_PATH_DIRS" in
+                *":$dir:"*) ;;
+                *) NEW_PATH_DIRS="$NEW_PATH_DIRS$dir:" ;;
+            esac
+        fi
+    done
 }
 
 # --- arguments --------------------------------------------------------------
@@ -116,34 +136,46 @@ for arg in "$@"; do
 done
 
 # --- dependencies -----------------------------------------------------------
-# install_pkg PKG [ALT] - install with the first package manager found (ALT is
-# the name on pacman, brew and port); sudo only when not root. When it can't,
-# it prints the command to run.
-install_pkg() {
+# pkg_command PKG [ALT] - print the command that installs PKG with the first package manager
+# found (ALT is the name on pacman, brew and port), with sudo when not root; fail without one.
+pkg_command() {
     alt="${2:-$1}"
-    if   have apt-get; then set -- apt-get install -y "$1"
-    elif have dnf;     then set -- dnf install -y "$1"
-    elif have yum;     then set -- yum install -y "$1"
-    elif have pacman;  then set -- pacman -S --noconfirm "$alt"
-    elif have zypper;  then set -- zypper install -y "$1"
-    elif have apk;     then set -- apk add "$1"
-    elif have brew;    then set -- brew install "$alt"
-    elif have port;    then set -- port install "$alt"
-    else
+    as=""
+    if [ "$(id -u)" -ne 0 ]; then as="sudo "; fi
+    if   have apt-get; then printf '%s\n' "${as}apt-get update && ${as}apt-get install -y $1"
+    elif have dnf;     then printf '%s\n' "${as}dnf install -y $1"
+    elif have yum;     then printf '%s\n' "${as}yum install -y $1"
+    elif have pacman;  then printf '%s\n' "${as}pacman -S --noconfirm $alt"
+    elif have zypper;  then printf '%s\n' "${as}zypper install -y $1"
+    elif have apk;     then printf '%s\n' "${as}apk add $1"
+    elif have brew;    then printf '%s\n' "brew install $alt"
+    elif have port;    then printf '%s\n' "${as}port install $alt"
+    else return 1
+    fi
+}
+
+# install_pkg PKG [ALT] - run pkg_command's command. Without a package manager or sudo it
+# says what to run instead.
+install_pkg() {
+    if ! pkg_cmd=$(pkg_command "$@"); then
         err "No supported package manager found: install the '$1' package with yours."
         return 1
     fi
-    sudo=""
-    if [ "$1" != brew ] && [ "$(id -u)" -ne 0 ]; then
-        if ! have sudo; then
-            err "There is no sudo: as root, run $*"
-            return 1
-        fi
-        sudo=sudo
-    fi
-    if { [ "$1" != apt-get ] || $sudo apt-get update; } && $sudo "$@"; then return 0; fi
-    err "To install it yourself, run: ${sudo:+sudo }$*"
-    return 1
+    case "$pkg_cmd" in
+        sudo\ *)
+            if ! have sudo; then
+                err "There is no sudo: as root, run $(printf '%s\n' "$pkg_cmd" | sed 's/sudo //g')"
+                return 1
+            fi ;;
+    esac
+    sh -c "$pkg_cmd"
+}
+
+# install_hint WINGET_ID PKG [ALT] - the command system_install runs, for a message.
+install_hint() {
+    if [ "$IS_WINDOWS" = 1 ]; then printf '%s\n' "winget install --id $1 -e"; return; fi
+    shift
+    pkg_command "$@" || printf "your package manager's '%s' package\n" "$1"
 }
 
 # refresh_path - add what installers put on the Windows registry PATH to this shell's PATH.
@@ -222,12 +254,9 @@ install_deps() {
         install_pkg python-is-python3 </dev/null || :
     fi
     if ! have gh; then
-        offer gh gh system_install GitHub.cli gh
-        if have gh; then
-            info "Sign in to GitHub with: gh auth login"
-        else
-            warn "'gh' is not on PATH: /land, the PR review loop and the merge checks need it."
-        fi
+        offer gh gh "'gh' is not on PATH: /land, the PR review loop and the merge checks need it. Install it with: $(install_hint GitHub.cli gh)" \
+            system_install GitHub.cli gh
+        if have gh; then info "Sign in to GitHub with: gh auth login"; fi
     fi
 }
 
@@ -235,9 +264,9 @@ install_deps() {
 # Git Bash, so there the PowerShell one runs, in a child PowerShell.
 offer_claude() {
     if [ "$IS_WINDOWS" = 1 ]; then
-        offer "Claude Code" claude powershell -NoProfile -Command "irm https://claude.ai/install.ps1 | iex"
+        offer "Claude Code" claude "" powershell -NoProfile -Command "irm https://claude.ai/install.ps1 | iex"
     else
-        offer "Claude Code" claude run_script https://claude.ai/install.sh bash
+        offer "Claude Code" claude "" run_script https://claude.ai/install.sh bash
     fi
 }
 
@@ -819,7 +848,7 @@ plugin_sync() {
 plugin_enabled() { printf '%s\n' "$enabled" | grep -Fqx -- "$1"; }
 
 # need_tool CMD PLUGINS HINT NAME COMMAND... - when an enabled plugin of PLUGINS needs CMD and it is
-# missing, offer to install NAME with COMMAND, then warn if CMD is still missing.
+# missing, offer to install NAME with COMMAND; one warning, with HINT, when CMD stays missing.
 need_tool() {
     if have "$1"; then return 0; fi
     needed_by=""
@@ -827,14 +856,15 @@ need_tool() {
         if plugin_enabled "$plugin@claude-plugins-official"; then needed_by=$plugin; break; fi
     done
     if [ -z "$needed_by" ]; then return 0; fi
-    need_cmd=$1; hint=$3; need_name=$4; shift 4
+    need_cmd=$1; need_name=$4
+    why="'$need_cmd' is not on PATH: the $needed_by plugin needs it. Install it with: $3"
+    shift 4
     # npm or dotnet is missing when its own offer was declined or failed.
-    if have "$1"; then offer "$need_name" "$need_cmd" "$@"; fi
-    have "$need_cmd" || warn "'$need_cmd' is not on PATH: the $needed_by plugin needs it. Install it with: $hint"
+    if have "$1"; then offer "$need_name" "$need_cmd" "$why" "$@"; else warn "$why"; fi
 }
 
-# install_node_tarball - the current Node.js LTS from nodejs.org into ~/.local, checked against
-# its SHASUMS256.txt before anything is unpacked.
+# install_node_tarball - Node.js 24 LTS from nodejs.org into ~/.local, checked against its
+# SHASUMS256.txt before anything is unpacked.
 install_node_tarball() {
     case "$(uname -m)" in
         x86_64) arch=x64 ;;
@@ -898,11 +928,16 @@ plugin_tools() {
         warn "Could not read settings.json - skipping the plugin tools check."
         return 0
     }
-    if [ "$IS_WINDOWS" = 1 ]; then set --; else set -- --prefix "$HOME/.local"; fi
-    need_tool npx "chrome-devtools-mcp pyright-lsp" "Node.js, from https://nodejs.org" Node.js install_node
-    need_tool pyright-langserver pyright-lsp "npm install -g pyright (outside Windows, add --prefix ~/.local)" \
-        pyright npm install -g pyright "$@"
-    need_tool dotnet csharp-lsp "the .NET 10 SDK, from https://dotnet.microsoft.com" ".NET 10 SDK" \
+    if [ "$IS_WINDOWS" = 0 ] && have apt-get; then
+        node_hint="re-run this installer: it unpacks the Node.js 24 LTS tarball from https://nodejs.org/dist/latest-v24.x/ into ~/.local"
+    else
+        node_hint=$(install_hint OpenJS.NodeJS.LTS nodejs npm)
+    fi
+    need_tool npx "chrome-devtools-mcp pyright-lsp" "$node_hint" Node.js install_node
+    # A distribution's npm installs globals under the root-owned /usr.
+    if [ "$(uname -s)" = Linux ]; then set -- --prefix "$HOME/.local"; else set --; fi
+    need_tool pyright-langserver pyright-lsp "npm install -g pyright${1:+ $*}" pyright npm install -g pyright "$@"
+    need_tool dotnet csharp-lsp "$(install_hint Microsoft.DotNet.SDK.10 dotnet-sdk-10.0 dotnet-sdk)" ".NET 10 SDK" \
         system_install Microsoft.DotNet.SDK.10 dotnet-sdk-10.0 dotnet-sdk
     need_tool csharp-ls csharp-lsp "dotnet tool install --global csharp-ls --version 0.28.0" \
         csharp-ls dotnet tool install --global csharp-ls --version 0.28.0
@@ -910,7 +945,7 @@ plugin_tools() {
         # ffprobe comes in the ffmpeg package, and the plugin needs both.
         if ! have ffmpeg || ! have ffprobe; then media_tool ffmpeg Gyan.FFmpeg install_pkg ffmpeg; fi
         have yt-dlp || media_tool yt-dlp yt-dlp.yt-dlp install_yt_dlp
-        offer deno deno install_deno
+        offer deno deno "" install_deno
     fi
 }
 
@@ -927,6 +962,12 @@ summary() {
             printf '%s\n' "$local_only" | sed 's/^/    /'
         fi
     fi
+    set -f; old_ifs=$IFS; IFS=:
+    for dir in $NEW_PATH_DIRS; do
+        rel=${dir#"$HOME"/}
+        info "~/$rel was not on PATH when this run started. If a new terminal doesn't find what was installed there, add this line to ~/.bashrc (abc-bash's .bashrc already has it): export PATH=\"\$HOME/$rel:\$PATH\""
+    done
+    IFS=$old_ifs; set +f
     if [ "$WARNINGS" -gt 0 ]; then info "Done with $WARNINGS warning(s)."; else info "Done."; fi
 }
 

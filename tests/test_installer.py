@@ -1015,6 +1015,37 @@ class OfferHelpers:
         self.assertIn("plugin install beta@extra-market", self.sb.claude_calls())
         self.assertTrue(self.installed_gh_calls(), self.sb.tool_calls())
 
+    def path_notes(self, result):
+        """Summary lines naming ~/.local/bin as a directory a new terminal may lack."""
+        return [line for line in lines_without_prompts(result)
+                if re.search(r"\.local[/\\]bin", line) and "new terminal" in line.lower()]
+
+    def test_local_bin_missing_from_the_starting_path_is_named_once(self):
+        self.sb.serve_claude()
+        self.sb.fake_tool("npm")
+        result = self.offer(["claude", "pyright"], "y\ny\n")   # pyright lands in ~/.local/bin too on Linux
+        self.assertOk(result)
+        self.assertIn("plugin install beta@extra-market", self.sb.claude_calls())
+        self.assertEqual(len(self.path_notes(result)), 1, result)
+
+    def test_local_bin_on_the_starting_path_is_not_named(self):
+        self.sb.serve_claude()
+        self.local_bin().mkdir(parents=True)
+        env = self.sb.env_without("claude")
+        env["PATH"] = str(self.local_bin()) + os.pathsep + env["PATH"]
+        result = self.offer(["claude"], "y\n", env=env)
+        self.assertOk(result)
+        self.assertIn("plugin install beta@extra-market", self.sb.claude_calls())
+        self.assertEqual(self.path_notes(result), [], result)
+
+    def test_a_failed_offer_is_one_warning_naming_the_command(self):
+        self.failing_manager()
+        result = self.offer(["gh"], "y\n")
+        self.assertOk(result)
+        self.assertIn("Done with 1 warning(s).", result.output)
+        self.assertTrue(any("could not install 'gh'" in line.lower() and self.GH_COMMAND in line
+                            for line in lines_without_prompts(result)), result)
+
     def push_enabled(self, enabled):
         settings = dict(OFFER_SETTINGS, enabledPlugins=enabled)
         self.sb.push_change({"settings.json": json.dumps(settings, indent=2) + "\n"})
@@ -1163,6 +1194,29 @@ class WindowsOffers(OfferHelpers):
         self.assertTrue(warned_about(result, "node"), result)
         self.assertIn("Done with", result.output)
 
+    GH_COMMAND = "winget install --id GitHub.cli -e"
+
+    def failing_manager(self):
+        self.sb.fake_tool("winget", code=1)
+
+    def test_the_claude_installer_temp_file_is_removed(self):
+        temp = self.sb.root / "temp"
+        temp.mkdir()
+        url = "https://claude.ai/install.ps1"
+        for label, serve in (("download fails", None), ("script exits 1", lambda: self.sb.serve(url, "exit 1\n", action="exit")),
+                             ("installs", self.sb.serve_claude)):
+            with self.subTest(label):
+                if serve:
+                    serve()
+                before = len(self.sb.web_requests())
+                env = self.sb.env_without("claude")
+                env.update(TEMP=str(temp), TMP=str(temp))
+                result = self.offer(["claude"], "y\n", env=env)
+                self.assertOk(result)
+                self.assertIn(url, self.sb.web_requests()[before:])
+                self.assertEqual(sorted(p.name for p in temp.glob("claude-install-*")), [])
+        self.assertTrue(any(p.name.startswith("claude") for p in self.local_bin().iterdir()))
+
     def test_a_claude_installer_that_calls_exit_warns_and_the_run_continues(self):
         # Anthropic's install.ps1 ends with exit: run in-process, it would end the whole run.
         self.sb.serve("https://claude.ai/install.ps1", "exit 1\n", action="exit")
@@ -1203,8 +1257,21 @@ class LinuxOffers(OfferHelpers, unittest.TestCase):
         self.sb.make_remote(files=offer_files())
         self.sb.seed_checkout()
 
+    GH_COMMAND = "sudo apt-get update && sudo apt-get install -y gh"
+
     def with_manager(self):
         self.use_apt()
+
+    def failing_manager(self):
+        self.sb.fake_tool("apt-get", code=1)
+        self.sb.fake_tool("sudo")
+
+    def test_without_sudo_the_printed_command_is_the_one_root_would_run(self):
+        self.sb.fake_tool("apt-get")
+        result = self.offer(["gh"], "y\n")
+        self.assertOk(result)
+        self.assertIn("apt-get update && apt-get install -y gh", result.output)
+        self.assertEqual(self.installs("apt-get"), [])
 
     def use_apt(self):
         self.sb.fake_tool("apt-get")
