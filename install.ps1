@@ -707,7 +707,7 @@ function Install-PluginTools {
     if ($settings.enabledPlugins) { $enabled = @($settings.enabledPlugins.PSObject.Properties | Where-Object { $_.Value } | ForEach-Object { $_.Name }) }
     $needs = @(
         @{ Cmd = 'pyright-langserver'; Plugin = 'pyright-lsp'; Install = 'npm install -g pyright' },
-        @{ Cmd = 'csharp-ls'; Plugin = 'csharp-lsp'; Install = 'dotnet tool install --global csharp-ls (needs the .NET SDK)' },
+        @{ Cmd = 'csharp-ls'; Plugin = 'csharp-lsp'; Install = 'dotnet tool install --global csharp-ls (needs the .NET SDK; on .NET 10 add --version 0.28.0)' },
         @{ Cmd = 'npx'; Plugin = 'chrome-devtools-mcp'; Install = 'winget install --id OpenJS.NodeJS.LTS -e' }
     )
     foreach ($n in $needs) {

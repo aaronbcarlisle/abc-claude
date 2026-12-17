@@ -227,11 +227,21 @@ class Sandbox:
         return self.tool_log.read_text(encoding="utf-8").splitlines()
 
     def env_without(self, *tools):
-        """env() with every PATH directory that holds one of `tools` dropped, except bin/."""
+        """env() with `tools` hidden from PATH, except in bin/. A directory that holds one is dropped
+        on Windows; elsewhere, where /usr/bin may hold it, links to its other programs replace it."""
         env = self.env()
-        names = [t + ext for t in tools for ext in ("", ".exe", ".cmd")]
-        env["PATH"] = os.pathsep.join(d for d in env["PATH"].split(os.pathsep) if d == str(self.bin)
-                                      or not any(os.path.isfile(os.path.join(d, n)) for n in names))
+        names = {t + ext for t in tools for ext in ("", ".exe", ".cmd")}
+        dirs = []
+        for d in env["PATH"].split(os.pathsep):
+            if d == str(self.bin) or not any(os.path.isfile(os.path.join(d, n)) for n in names):
+                dirs.append(d)
+            elif not IS_WINDOWS:
+                shadow = tempfile.mkdtemp(prefix="path-", dir=self.root)
+                for entry in os.listdir(d):
+                    if entry not in names:
+                        os.symlink(os.path.join(d, entry), os.path.join(shadow, entry))
+                dirs.append(shadow)
+        env["PATH"] = os.pathsep.join(dirs)
         return env
 
     # --- running the installer ----------------------------------------------

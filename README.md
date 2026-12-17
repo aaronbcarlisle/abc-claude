@@ -48,7 +48,7 @@ The installer warns when one of these is missing, but leaves installing it to yo
 | `gh`, signed in with `gh auth login` | `/land`, `/finalize-stack`, the PR review loop, the merge check in `hooks/bash_guard.py`, `post_merge_cleanup.py` | [cli.github.com](https://cli.github.com), or `winget install --id GitHub.cli -e` |
 | Node.js (`npx`) | the `chrome-devtools-mcp` plugin | [nodejs.org](https://nodejs.org), or `winget install --id OpenJS.NodeJS.LTS -e` |
 | `pyright-langserver` | the `pyright-lsp` plugin | `npm install -g pyright` |
-| `csharp-ls` | the `csharp-lsp` plugin | `dotnet tool install --global csharp-ls`. Needs the .NET SDK. With the .NET 10 SDK add `--version 0.28.0`: later versions need .NET 11 |
+| `csharp-ls` | the `csharp-lsp` plugin | `dotnet tool install --global csharp-ls`. Needs the .NET SDK. On the .NET 10 SDK the latest version fails to install: add `--version 0.28.0` |
 
 It doesn't check these: `ruff` and `clang-tidy` for `hooks/lint_edit.py`, which skips a tool that's missing, and PowerShell 7.2 or later (`pwsh`) for `scripts/autopilot.ps1`.
 
@@ -64,7 +64,7 @@ It doesn't check these: `ruff` and `clang-tidy` for `hooks/lint_edit.py`, which 
 4. **Machine-local:** creates the untracked `rules/local.md` from `templates/local.md`, after asking for a machine label and whether admin rights or Developer Mode are available. It also sets this repo's git `user.name` and `user.email`.
 5. **Checks:** reports any managed (policy) settings file and the keys in it that affect this config. Checks that `python` resolves from bash.
 6. **Plugin sync:** adds the marketplaces in `extraKnownMarketplaces` and installs each plugin in `enabledPlugins` that's missing. That includes plugins set to `false`, since `settings.json` keeps their on/off state. Plugins that are installed but not listed are reported, except the ones built into Claude Code.
-7. **Plugin tools:** installs what the `watch` plugin ([claude-video](https://github.com/bradautomates/claude-video)) needs, if the plugin is enabled: `ffmpeg`, `yt-dlp`, and `deno` for YouTube. Windows uses the package managers from step 1 (`install.sh` in Git Bash uses winget only); macOS uses brew; Linux uses the system package manager for ffmpeg and `pipx` for yt-dlp. On Linux distributions without a deno package it prints the link instead. Then it warns about the other programs the enabled plugins need. A failure here is only a warning.
+7. **Plugin tools:** installs what the `watch` plugin ([claude-video](https://github.com/bradautomates/claude-video)) needs, if the plugin is enabled: `ffmpeg`, `yt-dlp`, and `deno` for YouTube. Windows uses the package managers from step 1 (`install.sh` in Git Bash uses winget only); macOS uses brew; Linux uses the system package manager for ffmpeg and `pipx` for yt-dlp. On Linux distributions without a deno package it prints the link instead. Then it warns about the other programs the enabled plugins need. A failure here is only a warning. Open a new terminal afterwards, so the new programs are on PATH.
 8. **Summary:** the backups made, local-only files and the warning count.
 
 Re-running is safe: on a clean checkout it changes nothing.

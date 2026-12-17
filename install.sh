@@ -735,9 +735,10 @@ install_yt_dlp() {
     have yt-dlp || info "Run pipx ensurepath to put yt-dlp on PATH."
 }
 
-# install_deno - only pacman and brew package it.
+# install_deno - brew and pacman package it; apt, dnf and zypper don't.
 install_deno() {
-    if have pacman || have brew; then install_pkg deno; return; fi
+    if have brew; then brew install deno; return; fi
+    if have pacman; then install_pkg deno; return; fi
     info "Install Deno from https://docs.deno.com/runtime/getting_started/installation/ (yt-dlp needs it for YouTube)."
     return 1
 }
@@ -748,7 +749,7 @@ install_deno() {
 media_tool() {
     tool=$1; winget_id=$2; shift 2
     if have "$tool"; then return 0; fi
-    info "'$tool' is not installed - attempting to install it for the watch plugin..."
+    warn "'$tool' is not installed - attempting to install it..."
     if [ "$IS_WINDOWS" = 1 ]; then
         set -- winget install --id "$winget_id" -e --scope user --source winget \
             --accept-source-agreements --accept-package-agreements
@@ -762,7 +763,7 @@ plugin_tools() {
         return 0
     }
     need_tool pyright-langserver pyright-lsp "npm install -g pyright"
-    need_tool csharp-ls csharp-lsp "dotnet tool install --global csharp-ls (needs the .NET SDK)"
+    need_tool csharp-ls csharp-lsp "dotnet tool install --global csharp-ls (needs the .NET SDK; on .NET 10 add --version 0.28.0)"
     need_tool npx chrome-devtools-mcp "Node.js, from https://nodejs.org"
     if printf '%s\n' "$enabled" | grep -Fqx "watch@claude-video"; then
         media_tool ffmpeg Gyan.FFmpeg install_pkg ffmpeg
