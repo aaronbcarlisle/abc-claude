@@ -318,6 +318,28 @@ class LandLoopTest(unittest.TestCase):
         self.assertIn("a failing check", phase6)
         self.assertIn("`UNSTABLE` or `BLOCKED` while checks are pending counts as pending, not a stop.", phase6)
 
+    def test_a_running_check_hidden_from_gh_pr_checks_still_blocks_the_merge(self):
+        # gh pr checks keeps one row per check name: a skipped job hid a running one, and the loop saw no pending check.
+        query = 'check-runs?per_page=100" --jq \'[.check_runs[] | select(.status != "completed")] | length\''
+        phase6 = section(body(skill("pr-review-loop")), "## Phase 6")
+        # Once as a merge condition, once in the wait.
+        self.assertEqual(phase6.count('gh api "repos/{owner}/{repo}/commits/<head>/' + query), 2)
+        gate = phase6.index("- the check-runs query prints `0`.")
+        self.assertLess(phase6.index("All of these must hold:"), gate)
+        self.assertLess(gate, phase6.index("To tell pending checks from failing ones"))
+        self.assertIn("the check-runs query prints a number above `0`", phase6)
+        self.assertIn("so `--watch` would return at once. It counts as a pending check, not a stop.", phase6)
+        self.assertIn("`timeout_ms: 1800000`", phase6)
+        wait = next(line for line in phase6.splitlines() if line.startswith("for i in $(seq 1 56); do n=$("))
+        # A failed query must not read as "still running", nor as finished.
+        self.assertIn(' || n=error; [ "$n" = 0 ] && break; sleep 30; done; echo "unfinished check runs: $n"', wait)
+        self.assertIn('`unfinished check runs: error` is a failed query: report "blocked: checks query failed"', phase6)
+        self.assertIn('report "blocked: checks still running"', phase6)
+        merge = section(body(skill("finalize-stack")), "## 5. Merge bottom-up")
+        self.assertIn('gh api "repos/{owner}/{repo}/commits/<head SHA>/' + query, merge)
+        self.assertIn("Output that isn't a number is a failed query", merge)
+        self.assertIn('stop with "checks still running on #<N>: re-run /finalize-stack"', merge)
+
     def test_phase_6_threads_gate_needs_exit_0_and_no_output(self):
         # threads.sh prints nothing on stdout when its query fails, so empty output alone fails open.
         phase6 = section(body(skill("pr-review-loop")), "## Phase 6")
