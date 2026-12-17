@@ -1,11 +1,11 @@
 # ============================================================================
 # abc-claude - Windows installer (PowerShell)
 #
-# The repo is private, so download it signed in, inspect it, then run it:
-#   gh api repos/aaronbcarlisle/abc-claude/contents/install.ps1 -H "Accept: application/vnd.github.raw" > install.ps1
-#   notepad install.ps1   # review before running
-#   powershell -ExecutionPolicy Bypass -File install.ps1 [-Yes] [-Prune] [-Force]
-# Or run it from a clone: gh repo clone aaronbcarlisle/abc-claude <dir>, then
+# Download it, inspect it, then run it:
+#   iwr -useb https://raw.githubusercontent.com/aaronbcarlisle/abc-claude/master/install.ps1 -OutFile abc-claude-install.ps1
+#   notepad abc-claude-install.ps1   # review before running
+#   powershell -ExecutionPolicy Bypass -File abc-claude-install.ps1 [-Yes] [-Prune] [-Force]
+# Or run it from a clone: git clone https://github.com/aaronbcarlisle/abc-claude.git <dir>, then
 #   powershell -ExecutionPolicy Bypass -File <dir>\install.ps1
 #
 # Idempotent and safe to re-run. It will:
@@ -20,6 +20,8 @@
 #   4. Create rules/local.md and set this repo's git identity.
 #   5. Report managed settings and check that python resolves from Git Bash.
 #   6. Install the marketplaces and plugins listed in settings.json.
+#   7. Install the media tools the watch plugin needs, and warn about other
+#      programs the enabled plugins need.
 # ============================================================================
 
 #Requires -Version 5
@@ -118,7 +120,8 @@ function Find-Python {
 }
 
 # Try every package manager present, in turn: winget (user scope), choco, scoop.
-function Install-Package($Name, $WingetId, $ChocoId, $ScoopId, [scriptblock]$Found) {
+# A failure exits 1, or only warns with -Optional.
+function Install-Package($Name, $WingetId, $ChocoId, $ScoopId, [scriptblock]$Found, [switch]$Optional) {
     Write-Warn "'$Name' is not installed - attempting to install it..."
     $managers = @(
         @{ Name = 'winget'; Args = @('install', '--id', $WingetId, '-e', '--scope', 'user', '--source', 'winget',
@@ -136,8 +139,9 @@ function Install-Package($Name, $WingetId, $ChocoId, $ScoopId, [scriptblock]$Fou
         Update-SessionPath
         if (& $Found) { Write-Info "Installed '$Name'."; return }
     }
-    if (-not $tried) { Fail "No supported package manager (winget/choco/scoop) found. Install '$Name' manually and re-run." }
-    Fail "Could not install '$Name' with any available package manager. Install it manually (or open a new terminal so PATH refreshes) and re-run."
+    $problem = "Could not install '$Name' with any available package manager. Install it manually (or open a new terminal so PATH refreshes) and re-run."
+    if (-not $tried) { $problem = "No supported package manager (winget/choco/scoop) found. Install '$Name' manually and re-run." }
+    if ($Optional) { Write-Warn $problem } else { Fail $problem }
 }
 
 function Install-Deps {
@@ -148,7 +152,7 @@ function Install-Deps {
         $script:Py = Find-Python
     }
     if (-not (Have 'gh')) {
-        Write-Info "Optional 'gh' is not on PATH: it is only needed to download the installer or sign in to GitHub."
+        Write-Warn "'gh' is not on PATH: /land, the PR review loop and the merge checks need it. Install it with winget install --id GitHub.cli -e, then run gh auth login."
     }
 }
 
@@ -632,7 +636,8 @@ function Invoke-PluginSync {
     }
     $pluginJson = Get-ClaudeJson @('plugin', 'list', '--json')
     if ($null -eq $pluginJson) { Write-Warn 'Could not list installed plugins (claude plugin list --json) - skipping plugin sync.'; return }
-    $installed = @(foreach ($i in $pluginJson) { if ($i.id) { [string]$i.id } })
+    # Claude Code's own plugins (@builtin) aren't part of the manifest.
+    $installed = @(foreach ($i in $pluginJson) { if ($i.id -and $i.id -notlike '*@builtin') { [string]$i.id } })
     $marketJson = Get-ClaudeJson @('plugin', 'marketplace', 'list', '--json')
     if ($null -eq $marketJson) { Write-Warn 'Could not list marketplaces (claude plugin marketplace list --json) - skipping plugin sync.'; return }
     $known = @(foreach ($i in $marketJson) { if ($i.name) { [string]$i.name } })
@@ -688,6 +693,34 @@ function Invoke-PluginSync {
     }
 }
 
+# --- plugin tools -----------------------------------------------------------
+# Install the media tools the watch plugin needs, and warn about other programs
+# the enabled plugins need.
+function Install-PluginTools {
+    try {
+        $settings = Get-Content -LiteralPath (Join-Path $script:Target 'settings.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    } catch {
+        Write-Warn 'Could not read settings.json - skipping the plugin tools check.'
+        return
+    }
+    $enabled = @()
+    if ($settings.enabledPlugins) { $enabled = @($settings.enabledPlugins.PSObject.Properties | Where-Object { $_.Value } | ForEach-Object { $_.Name }) }
+    $needs = @(
+        @{ Cmd = 'pyright-langserver'; Plugin = 'pyright-lsp'; Install = 'npm install -g pyright' },
+        @{ Cmd = 'csharp-ls'; Plugin = 'csharp-lsp'; Install = 'dotnet tool install --global csharp-ls (needs the .NET SDK)' },
+        @{ Cmd = 'npx'; Plugin = 'chrome-devtools-mcp'; Install = 'winget install --id OpenJS.NodeJS.LTS -e' }
+    )
+    foreach ($n in $needs) {
+        if (($enabled -contains "$($n.Plugin)@claude-plugins-official") -and -not (Have $n.Cmd)) {
+            Write-Warn "'$($n.Cmd)' is not on PATH: the $($n.Plugin) plugin needs it. Install it with: $($n.Install)"
+        }
+    }
+    if ($enabled -notcontains 'watch@claude-video') { return }
+    if (-not (Have 'ffmpeg')) { Install-Package 'ffmpeg' 'Gyan.FFmpeg' 'ffmpeg' 'ffmpeg' { Have 'ffmpeg' } -Optional }
+    if (-not (Have 'yt-dlp')) { Install-Package 'yt-dlp' 'yt-dlp.yt-dlp' 'yt-dlp' 'yt-dlp' { Have 'yt-dlp' } -Optional }
+    if (-not (Have 'deno')) { Install-Package 'deno' 'DenoLand.Deno' 'deno' 'deno' { Have 'deno' } -Optional }
+}
+
 # --- summary ----------------------------------------------------------------
 function Write-Summary {
     if ($script:Backups.Count -gt 0) {
@@ -715,5 +748,6 @@ Set-RepoIdentity
 Write-ManagedReport
 Test-PythonFromBash
 Invoke-PluginSync
+Install-PluginTools
 Write-Summary
 exit 0
