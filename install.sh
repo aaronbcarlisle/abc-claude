@@ -105,13 +105,19 @@ offer() {
         return 0
     fi
     info "Installed '$offer_name'."
-    offer_dir=$(command -v "$offer_program")
-    offer_dir=${offer_dir%/*}
+    note_user_dir "$offer_program"
+}
+
+# note_user_dir PROGRAM - when PROGRAM is in a user directory that wasn't on the starting PATH,
+# have summary() name that directory.
+note_user_dir() {
+    user_dir=$(command -v "$1") || return 0
+    user_dir=${user_dir%/*}
     case ":$USER_BIN_DIRS:" in
-        *":$offer_dir:"*)
+        *":$user_dir:"*)
             case ":$START_PATH:$NEW_PATH_DIRS" in
-                *":$offer_dir:"*) ;;
-                *) NEW_PATH_DIRS="$NEW_PATH_DIRS$offer_dir:" ;;
+                *":$user_dir:"*) ;;
+                *) NEW_PATH_DIRS="$NEW_PATH_DIRS$user_dir:" ;;
             esac ;;
     esac
 }
@@ -182,11 +188,14 @@ install_hint() {
 
 # refresh_path - add what installers put on the Windows registry PATH to this shell's PATH.
 refresh_path() {
-    registry=$(powershell -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')" </dev/null | tr -d '\r') || registry=""
+    # UTF-8, not the OEM code page a pipe gets, so a non-ASCII user name survives.
+    registry=$(powershell -NoProfile -Command "[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')" </dev/null | tr -d '\r') || registry=""
     if [ -z "$registry" ]; then return 0; fi
     registry=$(cygpath -u -p "$registry") || return 0
     set -f; old_ifs=$IFS; IFS=:
     for dir in $registry; do
+        # An empty field (from ';;') would search the current directory.
+        [ -n "$dir" ] || continue
         on_path "$dir" || PATH=$PATH:$dir
     done
     IFS=$old_ifs; set +f
@@ -897,6 +906,7 @@ install_node_tarball() {
 install_node() {
     if [ "$IS_WINDOWS" = 1 ]; then winget_install OpenJS.NodeJS.LTS; return; fi
     if have apt-get; then install_node_tarball; return; fi
+    if have brew; then brew install node; return; fi
     install_pkg nodejs npm
 }
 
@@ -924,7 +934,7 @@ media_tool() {
     tool=$1; winget_id=$2; shift 2
     warn "'$tool' is not installed - attempting to install it..."
     if [ "$IS_WINDOWS" = 1 ]; then set -- winget_install "$winget_id" --scope user; fi
-    if "$@" </dev/null; then info "Installed '$tool'."; else warn "Could not install '$tool': the watch plugin needs it."; fi
+    if "$@" </dev/null; then info "Installed '$tool'."; note_user_dir "$tool"; else warn "Could not install '$tool': the watch plugin needs it."; fi
 }
 
 plugin_tools() {
