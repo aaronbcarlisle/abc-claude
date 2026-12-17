@@ -281,7 +281,7 @@ All of these must hold:
 - its base is the default branch. Otherwise report "stacked: run /finalize-stack".
 - `head` equals `git rev-parse HEAD` (nothing landed since the last check);
 - the checks query prints `0`. If it instead fails with `no checks reported on the '<branch>' branch`, the repo runs no CI on this PR: count that as `0`. Any other failure is a failed query: run it once more, and if it fails again report "blocked: checks query failed".
-- the check-runs query prints `0`. `gh pr checks` shows one row per check name, so a skipped job can hide a job of the same name that is still running (a push while the PR was a draft, then marked ready, gives two runs of one workflow). This query lists every check run on the head SHA. Output that isn't a number is a failed query: handle it like the checks query.
+- the check-runs query prints `0`. `gh pr checks` shows one row per check name, so a skipped job can hide a job of the same name that is still running; this query lists every check run on the head SHA. Output that isn't a number is a failed query: handle it like the checks query.
 - `threads.sh` exits 0 and prints nothing. A non-zero exit is a failed query, not "no threads": run it once more, and if it fails again report "blocked: review threads query failed".
 - no item in this loop's task list is waiting on the owner;
 - the last Phase 4 wait didn't print `review status unknown`, `reviews still pending` or `feedback query failed`. Otherwise report "blocked: review status unknown (gh query failed)", "blocked: reviews still pending" or "blocked: feedback query failed".
@@ -293,11 +293,11 @@ All of these must hold:
 
 To tell pending checks from failing ones, drop `| length` from the checks query: it then lists each check's `bucket` (`pending`, `fail` or `cancel`). If only pending checks keep the count above `0`, wait for CI. If no `gh pr checks <PR> --watch` is running in the background, start `gh pr checks <PR> --watch --interval 30` with Bash `run_in_background`; wait for its notification, then re-check everything. `UNSTABLE` or `BLOCKED` while checks are pending counts as pending, not a stop.
 
-If the checks query prints `0` and the check-runs query doesn't, the running check is one `gh pr checks` can't see, so `--watch` would return at once. Wait with the **Monitor** tool instead (`timeout_ms: 1800000`; it prints one line, once no check run is unfinished or after 29 minutes), then re-check everything:
+If the checks query prints `0` and the check-runs query prints a number above `0`, the running check is one `gh pr checks` can't see, so `--watch` would return at once. It counts as a pending check, not a stop. Wait with the **Monitor** tool instead (`timeout_ms: 1800000`; it prints one line, once no check run is unfinished or after 28 minutes), then re-check everything:
 ```bash
-n=error; for i in $(seq 1 58); do n=$(gh api "repos/{owner}/{repo}/commits/<head>/check-runs?per_page=100" --jq '[.check_runs[] | select(.status != "completed")] | length'); [ "$n" = 0 ] && break; sleep 30; done; echo "unfinished check runs: $n"
+for i in $(seq 1 56); do n=$(gh api "repos/{owner}/{repo}/commits/<head>/check-runs?per_page=100" --jq '[.check_runs[] | select(.status != "completed")] | length') || n=error; [ "$n" = 0 ] && break; sleep 30; done; echo "unfinished check runs: $n"
 ```
-If it prints anything but `unfinished check runs: 0`, report "blocked: checks still running" and stop without merging.
+`unfinished check runs: error` is a failed query: report "blocked: checks query failed". Any other line but `unfinished check runs: 0`, or a Monitor that ends without printing, means runs never finished: report "blocked: checks still running". Either way, stop without merging.
 
 If a condition fails otherwise:
 - **The loop can fix it** (`head` moved, new unresolved threads, a failing check): go back to Phase 1.
