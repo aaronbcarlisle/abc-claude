@@ -138,6 +138,7 @@ class Sandbox:
         self.no_managed = self.root / "no-managed-settings.json"
         self.claude_log = self.root / "claude-calls.log"
         self.claude_state = self.root / "claude-state.json"
+        self.tool_log = self.root / "tool-calls.log"
         for d in (self.home, self.downloads, self.bin):
             d.mkdir(parents=True)
         self.set_global_identity("Test User", "test@example.com")
@@ -208,6 +209,41 @@ class Sandbox:
     def claude_plugins(self):
         return json.loads(self.claude_state.read_text(encoding="utf-8"))["plugins"]
 
+    # --- fake tools ---------------------------------------------------------
+    def fake_tool(self, name, code=0):
+        """Put a logging fake `name` (sh script + .cmd) in bin/. A fake winget also creates the tool it installs."""
+        py = sys.executable.replace("\\", "/")
+        script = str(TESTS_DIR / "fake_tool.py").replace("\\", "/")
+        stub = self.bin / name
+        stub.write_bytes(('#!/bin/sh\nexec "%s" "%s" %s %d "$@"\n' % (py, script, name, code)).encode("utf-8"))
+        stub.chmod(0o755)
+        (self.bin / (name + ".cmd")).write_bytes(
+            ('@echo off\r\n"%s" "%s" %s %d %%*\r\nexit /b %%ERRORLEVEL%%\r\n'
+             % (sys.executable, script, name, code)).encode("utf-8"))
+
+    def tool_calls(self):
+        if not self.tool_log.is_file():
+            return []
+        return self.tool_log.read_text(encoding="utf-8").splitlines()
+
+    def env_without(self, *tools):
+        """env() with `tools` hidden from PATH, except in bin/. A directory that holds one is dropped
+        on Windows; elsewhere, where /usr/bin may hold it, links to its other programs replace it."""
+        env = self.env()
+        names = {t + ext for t in tools for ext in ("", ".exe", ".cmd")}
+        dirs = []
+        for d in env["PATH"].split(os.pathsep):
+            if d == str(self.bin) or not any(os.path.isfile(os.path.join(d, n)) for n in names):
+                dirs.append(d)
+            elif not IS_WINDOWS:
+                shadow = tempfile.mkdtemp(prefix="path-", dir=self.root)
+                for entry in os.listdir(d):
+                    if entry not in names:
+                        os.symlink(os.path.join(d, entry), os.path.join(shadow, entry))
+                dirs.append(shadow)
+        env["PATH"] = os.pathsep.join(dirs)
+        return env
+
     # --- running the installer ----------------------------------------------
     def env(self, **overrides):
         env = dict(os.environ)
@@ -224,6 +260,7 @@ class Sandbox:
             "GIT_TERMINAL_PROMPT": "0",
             "FAKE_CLAUDE_LOG": str(self.claude_log),
             "FAKE_CLAUDE_STATE": str(self.claude_state),
+            "FAKE_TOOL_LOG": str(self.tool_log),
             "PATH": str(self.bin) + os.pathsep + clean_path(),
         })
         for key, value in overrides.items():

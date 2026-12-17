@@ -1,47 +1,60 @@
 # abc-claude
 
-Claude Code user configuration (`~/.claude`) with idempotent installers for Windows, Linux and macOS. It holds the global rules, skills, agents, commands, hooks, statusline, settings and plugin set, so every machine runs the same setup.
+Claude Code user configuration (`~/.claude`) with idempotent installers for Windows, Linux and macOS. It holds the global rules, skills, agents, hooks, statusline, settings and plugin set, so every machine runs the same setup.
 
 The repo *is* `~/.claude`. A whitelist `.gitignore` tracks only the shared config. What Claude Code owns there (`projects/`, `plugins/`, sessions, history, credentials) stays untracked, and the installer never touches it. Edit and push from one machine; pull on the others.
 
-> **Before you run it:** the installer installs missing packages (git, python) and turns `~/.claude` into a git working tree. It backs up every file it replaces first, to `<path>.bak.<yyyyMMddHHmmss>`. Close running Claude Code sessions before you start: they can hold files open.
+> **Before you run it:** the installer installs missing packages (git, python, and ffmpeg, yt-dlp and deno for the `watch` plugin) and turns `~/.claude` into a git working tree. It backs up every file it replaces first, to `<path>.bak.<yyyyMMddHHmmss>`. Close running Claude Code sessions before you start: they can hold files open.
 
 ## Install
 
-The repo is private, so raw download URLs need a sign-in. There are two routes.
+You need [Claude Code](https://code.claude.com/docs/en/setup) first: without `claude` on PATH, the installer sets up everything except the plugins, and you re-run it later. The installer gets git and python itself. [Other programs](#other-programs) lists what it doesn't install.
 
 ### Download and inspect
 
 Windows (PowerShell):
 
 ```powershell
-gh api repos/aaronbcarlisle/abc-claude/contents/install.ps1 -H "Accept: application/vnd.github.raw" > install.ps1
-notepad install.ps1
-powershell -ExecutionPolicy Bypass -File install.ps1
+iwr -useb https://raw.githubusercontent.com/aaronbcarlisle/abc-claude/master/install.ps1 -OutFile abc-claude-install.ps1
+notepad abc-claude-install.ps1
+powershell -ExecutionPolicy Bypass -File abc-claude-install.ps1
 ```
 
-Linux, macOS or Git Bash. Fetch `install.sh` from a POSIX shell, so its bytes are saved unchanged:
+Unix: Linux, macOS, or Git Bash on Windows, including Git Bash inside WezTerm:
 
 ```sh
-gh api repos/aaronbcarlisle/abc-claude/contents/install.sh -H "Accept: application/vnd.github.raw" > install.sh
-less install.sh
-sh install.sh
+curl -fsSL https://raw.githubusercontent.com/aaronbcarlisle/abc-claude/master/install.sh -o abc-claude-install.sh
+less abc-claude-install.sh
+sh abc-claude-install.sh
 ```
 
 ### Clone first
 
 ```sh
-gh repo clone aaronbcarlisle/abc-claude ~/src/abc-claude
+git clone https://github.com/aaronbcarlisle/abc-claude.git ~/src/abc-claude
 sh ~/src/abc-claude/install.sh
 ```
 
 With a clone you already have, update its `master` first: run `git checkout master`, then `git pull --ff-only`. The installer always installs the clone's local `master` branch, even when another branch is checked out.
 
-On Windows, run `powershell -ExecutionPolicy Bypass -File <dir>\install.ps1` instead. The installer adopts the committed work on the clone's `master` into `~/.claude` and sets `origin` to the clone's `origin`. Uncommitted edits in the clone aren't carried over. Delete the clone afterwards.
+That's the Unix form. In PowerShell, run `powershell -ExecutionPolicy Bypass -File <dir>\install.ps1` instead. The installer adopts the committed work on the clone's `master` into `~/.claude` and sets `origin` to the clone's `origin`. Uncommitted edits in the clone aren't carried over. Delete the clone afterwards.
+
+### Other programs
+
+The installer warns when one of these is missing, but leaves installing it to you:
+
+| Program | Needed for | Install |
+|---|---|---|
+| `gh`, signed in with `gh auth login` | `/land`, `/finalize-stack`, the PR review loop, the merge check in `hooks/bash_guard.py`, `post_merge_cleanup.py` | [cli.github.com](https://cli.github.com), or `winget install --id GitHub.cli -e` |
+| Node.js (`npx`) | the `chrome-devtools-mcp` plugin | [nodejs.org](https://nodejs.org), or `winget install --id OpenJS.NodeJS.LTS -e` |
+| `pyright-langserver` | the `pyright-lsp` plugin | `npm install -g pyright` |
+| `csharp-ls` | the `csharp-lsp` plugin | `dotnet tool install --global csharp-ls`. Needs the .NET SDK. On the .NET 10 SDK the latest version fails to install: add `--version 0.28.0` |
+
+It doesn't check these: `ruff` and `clang-tidy` for `hooks/lint_edit.py`, which skips a tool that's missing, and PowerShell 7.2 or later (`pwsh`) for `scripts/autopilot.ps1`.
 
 ## What it does
 
-1. **Dependencies:** installs git and python if they're missing. It needs git 2.28 or later (for `git init -b`); upgrade an older git first. On Windows it tries winget (`--scope user`), then choco, then scoop. Elsewhere it uses the first of apt-get, dnf, yum, pacman, zypper, apk, brew and port that it finds. It never needs admin. `claude` and `gh` are optional.
+1. **Dependencies:** installs git and python if they're missing. It needs git 2.28 or later (for `git init -b`); upgrade an older git first. On Windows it tries winget (`--scope user`), then choco, then scoop. Elsewhere it uses the first of apt-get, dnf, yum, pacman, zypper, apk, brew and port that it finds. On Windows it never needs admin; on Linux it uses `sudo` unless you're root. It warns if `gh` is missing.
 2. **Source:** the checkout it runs from, if that's an abc-claude checkout; otherwise `ABC_CLAUDE_REPO`.
 3. **Bootstrap** `~/.claude` (or `CLAUDE_CONFIG_DIR`), depending on what's there:
    - **Nothing:** clones the repo.
@@ -50,8 +63,9 @@ On Windows, run `powershell -ExecutionPolicy Bypass -File <dir>\install.ps1` ins
    - **A folder that isn't a git repo:** adopts it in place. Files that differ from the repo are backed up, then the tracked files are written. Files that exist only locally are listed, so you can commit or delete them.
 4. **Machine-local:** creates the untracked `rules/local.md` from `templates/local.md`, after asking for a machine label and whether admin rights or Developer Mode are available. It also sets this repo's git `user.name` and `user.email`.
 5. **Checks:** reports any managed (policy) settings file and the keys in it that affect this config. Checks that `python` resolves from bash.
-6. **Plugin sync:** adds the marketplaces in `extraKnownMarketplaces` and installs each plugin in `enabledPlugins` that's missing. That includes plugins set to `false`, since `settings.json` keeps their on/off state. Plugins that are installed but not listed are reported.
-7. **Summary:** the backups made, local-only files and the warning count.
+6. **Plugin sync:** adds the marketplaces in `extraKnownMarketplaces` and installs each plugin in `enabledPlugins` that's missing. That includes plugins set to `false`, since `settings.json` keeps their on/off state. Plugins that are installed but not listed are reported, except the ones built into Claude Code.
+7. **Plugin tools:** installs what the `watch` plugin ([claude-video](https://github.com/bradautomates/claude-video)) needs, if the plugin is enabled: `ffmpeg`, `yt-dlp`, and `deno` for YouTube. Windows uses the package managers from step 1 (`install.sh` in Git Bash uses winget only); macOS uses brew; Linux uses the system package manager for ffmpeg and `pipx` for yt-dlp. On Linux distributions without a deno package it prints the link instead. Then it warns about the other programs the enabled plugins need. A failure here is only a warning. Open a new terminal afterwards, so the new programs are on PATH.
+8. **Summary:** the backups made, local-only files and the warning count.
 
 Re-running is safe: on a clean checkout it changes nothing.
 
@@ -81,6 +95,7 @@ The exit code is 1 on a fatal error and 0 otherwise, including runs with warning
 
 ## Automation
 
+- `/pickup` starts a session from the project's `SESSION_HANDOFF.md`: it checks the recorded state against git, then continues with the next task. `/handoff` writes that file at the end of a session; `/handoff log` adds one progress line after a task.
 - `/land` runs the gates, then `/simplify` and one `/code-review --fix` unless the change is docs or config only or under 20 lines. Then it opens a non-draft PR, or pushes to the branch's PR if one is already open and not a draft. The land loop (pr-review-loop in land mode) works through the review feedback and squash-merges the PR once it's clean.
 - `/finalize-stack` (owner-invoked) finishes a stack of PRs. It triages every PR's review feedback in parallel and asks the owner's rulings in one batch. Then it restacks onto the default branch with `--force-with-lease` pushes, squash-merges bottom-up and runs the post-merge cleanup.
 - To opt a PR out of the auto-merge, open it with `--draft` or give it the `no-automerge` label.
@@ -90,10 +105,13 @@ The exit code is 1 on a fatal error and 0 otherwise, including runs with warning
 - `hooks/model_advisor.py`: before Claude starts on a prompt, sorts it into a tier by the keywords in `rules/model-tiers.md` and says when the session's model or effort differs. It blocks only the session's first prompt, and only when the model is two or more tiers off; resend the prompt unchanged to go ahead anyway. Otherwise it shows a one-line note, once per suggestion per session. `MODEL_ADVISOR=off` silences it.
 - `hooks/bash_guard.py`: blocks a push to the default branch, a plain force-push (`--force-with-lease` is fine), a merge while the PR's checks are red or pending, heredoc file writes and AI attribution.
 - `hooks/session_start.py`: at session start, resume and compaction, prints the head and newest Progress Log lines of the project's `SESSION_HANDOFF.md`, if there is one.
+- `hooks/context_budget.py`: when the session's context reaches 250k and again at 400k tokens, tells Claude to finish the task in progress and hand off.
 - `hooks/line_endings.py`: after an Edit or Write, flags CRLF left in a file whose `.gitattributes` eol is `lf`.
 - `hooks/lint_edit.py`: after an Edit or Write, runs `ruff check` on a `.py` file or `clang-tidy` on a C or C++ source and feeds back the findings on lines the working tree changed. It runs only where the config is found from the file's folder up to the repo root (`ruff.toml`, `.ruff.toml` or `[tool.ruff` in `pyproject.toml`; `.clang-tidy`, plus `compile_commands.json` in the root or `build/`) and the tool is on PATH. Headers are skipped.
 - `rules/code-style.md`, `rules/python.md`, `rules/cpp.md`: code-shape rules (simplest code, no speculative abstraction, let errors propagate, short comments). The language files load only when Claude touches a matching file.
 - `hooks/stop_guard.py`: it blocks the first stop whose whole final message is "No response requested" (how a turn dies right after a skill loads). A second stop in the same chain goes through.
+- `agents/implementer.md` implements one planned task with its tests; `agents/test-author.md` writes the failing tests for it first.
+- `status_line.py`: the statusline. It shows the model, repo and branch, context size, cache hit rate and usage limits.
 - `pwsh ~/.claude/scripts/autopilot.ps1 -Repo <path> [-MaxRuns 6] [-MaxTurns 200] [-BudgetUsd 25] [-Model opus]` continues a phase overnight in headless runs while the repo's `SESSION_HANDOFF.md` says `Autopilot: continue`, and refuses while a live session is in that checkout. Logs go to `~/.claude/state/autopilot/`.
 
 ## Tests
@@ -103,8 +121,8 @@ python -m unittest discover -s tests
 ```
 
 The suite covers:
-- the hook and the statusline
+- the hooks, the scripts and the statusline
 - a portability lint: no home paths or token-like strings in tracked files
-- the installer scenarios. Each one runs `install.sh` (Git Bash on Windows, `sh` elsewhere) and `install.ps1` (Windows PowerShell 5.1 and pwsh, on Windows) against a temp bare repo, a temp `CLAUDE_CONFIG_DIR` and a fake `claude`, with no network. Missing interpreters are skipped.
+- the installer scenarios. Each one runs `install.sh` (Git Bash on Windows, `sh` elsewhere) and `install.ps1` (Windows PowerShell 5.1 and pwsh, on Windows) against a temp bare repo, a temp `CLAUDE_CONFIG_DIR`, a fake `claude` and fake package managers, with no network. Missing interpreters are skipped.
 
 GitHub Actions runs the suite on `windows-latest` and `ubuntu-latest` for every PR.

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make the private repo `aaronbcarlisle/abc-claude` the owner's `~/.claude`: seed it with the live config and ship mirrored, idempotent `install.sh` / `install.ps1` installers, a scenario test suite and CI.
+**Goal:** Make the repo `aaronbcarlisle/abc-claude` the owner's `~/.claude`: seed it with the live config and ship mirrored, idempotent `install.sh` / `install.ps1` installers, a scenario test suite and CI.
 
 **Architecture:** The repo *is* `~/.claude`, with a whitelist `.gitignore`. Two installers (POSIX sh and Windows PowerShell 5.1) run the same sections in the same order with the same messages: dependencies, find the source, bootstrap (five target states plus the adopt sequence), machine-local, checks, plugin sync, summary. One command, `python -m unittest discover -s tests`, runs the existing hook and statusline tests, a portability lint and an installer scenario suite. The suite runs every scenario against each available interpreter, using a temp bare repo, a temp HOME / `CLAUDE_CONFIG_DIR` and a fake `claude`.
 
@@ -2223,10 +2223,10 @@ Append to the end of `class InstallerScenarios`, after its last method, with one
         self.assertEqual(self.target_git("status", "--porcelain"), "")
 
     def test_local_md_prompts_use_answers(self):
-        result = self.install(stdin="Work laptop\nn\n")
+        result = self.install(stdin="Spare laptop\nn\n")
         self.assertOk(result)
         text = (self.sb.target / "rules" / "local.md").read_text(encoding="utf-8")
-        self.assertIn("This machine: Work laptop.\n", text)
+        self.assertIn("This machine: Spare laptop.\n", text)
         self.assertIn("No admin rights or Developer Mode here: don't suggest elevated installs, symlinks "
                       "or HKLM edits.\n", text)
 
@@ -3217,5 +3217,5 @@ After Task 10:
    - `- Python here runs with UTF-8 mode off: `subprocess.run(..., text=True)` decodes as cp1252. Pass `encoding="utf-8"` when capturing CLI output (e.g. `gh` JSON).`
    - `` - `core.longpaths` is set globally (since 2026-09-26). If `git worktree add` still fails with "Filename too long" (a tool that ignores it), note the branch was created before checkout: remove the orphaned branch with `git branch -D` and use a shorter worktree base path. ``
 3. Start Claude Code and check that the statusline and the context-budget hook still work.
-4. Do the first real run on the work machine.
+4. Do the first real run on a machine without admin rights.
 5. Delete or archive the working clone at `E:\Dev\projects\abc-claude`.

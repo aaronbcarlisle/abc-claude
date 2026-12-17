@@ -546,10 +546,10 @@ class InstallerScenarios:
         self.assertEqual(self.target_git("status", "--porcelain"), "")
 
     def test_local_md_prompts_use_answers(self):
-        result = self.install(stdin="Work laptop\nn\n")
+        result = self.install(stdin="Spare laptop\nn\n")
         self.assertOk(result)
         text = (self.sb.target / "rules" / "local.md").read_text(encoding="utf-8")
-        self.assertIn("This machine: Work laptop.\n", text)
+        self.assertIn("This machine: Spare laptop.\n", text)
         self.assertIn("No admin rights or Developer Mode here: don't suggest elevated installs, symlinks "
                       "or HKLM edits.\n", text)
 
@@ -680,6 +680,90 @@ class InstallerScenarios:
         result = self.install("--yes")
         self.assertOk(result)
         self.assertIn("claude is not on PATH - skipping plugin sync.", result.output)
+
+    def test_builtin_plugins_are_not_reported_or_pruned(self):
+        self.sb.fake_claude(plugins=["alpha@claude-plugins-official", "beta@extra-market", "cc-plugin-verbs@builtin"],
+                            marketplaces=["claude-plugins-official", "extra-market"])
+        result = self.install("--prune", stdin="\n\n\ny\n")
+        self.assertOk(result)
+        self.assertNotIn("@builtin", result.output)
+        self.assertFalse(any(c.startswith("plugin uninstall") for c in self.sb.claude_calls()))
+
+    # --- plugin tools -------------------------------------------------------
+    MEDIA_TOOLS = ("ffmpeg", "ffprobe", "yt-dlp", "deno")
+
+    def enable(self, **plugins):
+        """Push a settings.json whose enabledPlugins is `plugins` ('__' in a name stands for '@', '_' for '-')."""
+        ids = {name.replace("__", "@").replace("_", "-"): on for name, on in plugins.items()}
+        self.sb.push_change({"settings.json": json.dumps({"enabledPlugins": ids}) + "\n"})
+
+    def test_missing_tools_of_enabled_plugins_are_warnings(self):
+        self.enable(pyright_lsp__claude_plugins_official=True, csharp_lsp__claude_plugins_official=False)
+        result = self.install("--yes", env=self.sb.env_without("pyright-langserver", "csharp-ls"))
+        self.assertOk(result)
+        self.assertIn("'pyright-langserver' is not on PATH: the pyright-lsp plugin needs it. "
+                      "Install it with: npm install -g pyright", result.output)
+        self.assertNotIn("csharp-ls", result.output)
+
+    def test_present_tools_are_left_alone(self):
+        self.enable(pyright_lsp__claude_plugins_official=True, watch__claude_video=True)
+        for tool in self.MEDIA_TOOLS + ("pyright-langserver", "winget", "apt-get", "brew", "pipx"):
+            self.sb.fake_tool(tool)
+        result = self.install("--yes")
+        self.assertOk(result)
+        self.assertNotIn("pyright-langserver", result.output)
+        self.assertEqual(self.sb.tool_calls(), [])
+
+    def test_media_tools_are_not_installed_when_watch_is_off(self):
+        self.enable(watch__claude_video=False)
+        for tool in ("winget", "apt-get", "brew", "pipx"):
+            self.sb.fake_tool(tool)
+        self.assertOk(self.install("--yes", env=self.sb.env_without(*self.MEDIA_TOOLS)))
+        self.assertEqual(self.sb.tool_calls(), [])
+
+    @unittest.skipUnless(h.IS_WINDOWS, "winget is Windows only")
+    def test_media_tools_install_with_winget(self):
+        # One missing program per run: install.ps1 re-reads the machine's PATH
+        # after an install, so it could find the others really installed.
+        self.enable(watch__claude_video=True)
+        self.sb.fake_tool("winget")
+        cases = (("ffmpeg", "ffmpeg", "Gyan.FFmpeg"), ("ffprobe", "ffmpeg", "Gyan.FFmpeg"),
+                 ("yt-dlp", "yt-dlp", "yt-dlp.yt-dlp"), ("deno", "deno", "DenoLand.Deno"))
+        for missing, name, winget_id in cases:
+            with self.subTest(missing=missing):
+                for tool in self.MEDIA_TOOLS:
+                    self.sb.fake_tool(tool)
+                for stub in (missing, missing + ".cmd"):
+                    (self.sb.bin / stub).unlink()
+                before = len(self.sb.tool_calls())
+                result = self.install("--yes", env=self.sb.env_without(missing))
+                self.assertOk(result)
+                self.assertIn("Installed '%s'." % name, result.output)
+                calls = self.sb.tool_calls()[before:]
+                self.assertEqual(len(calls), 1, calls)
+                self.assertIn("winget install --id %s -e --scope user" % winget_id, calls[0])
+
+    @unittest.skipIf(h.IS_WINDOWS, "apt-get and pipx are for Linux")
+    def test_media_tools_install_with_apt_and_pipx(self):
+        self.enable(watch__claude_video=True)
+        for tool in ("sudo", "apt-get", "pipx"):
+            self.sb.fake_tool(tool)
+        result = self.install("--yes", env=self.sb.env_without("brew", "pacman", *self.MEDIA_TOOLS))
+        self.assertOk(result)
+        calls = self.sb.tool_calls()
+        self.assertIn("apt-get install -y ffmpeg", calls)
+        self.assertIn("pipx install yt-dlp[default,curl-cffi]", calls)
+        self.assertIn("https://docs.deno.com", result.output)
+
+    def test_media_tool_install_failure_is_a_warning(self):
+        self.enable(watch__claude_video=True)
+        for tool in ("winget", "choco", "scoop", "sudo", "apt-get", "pipx"):
+            self.sb.fake_tool(tool, code=1)
+        result = self.install("--yes", env=self.sb.env_without("brew", "pacman", *self.MEDIA_TOOLS))
+        self.assertOk(result)
+        # install.ps1 re-reads the machine's PATH after each try, so it can find a really installed ffmpeg.
+        if self.INTERP == "sh":
+            self.assertIn("Could not install 'ffmpeg'", result.output)
 
 
 class ShTests(InstallerScenarios, unittest.TestCase):

@@ -4,10 +4,10 @@ Date: 2026-09-26. Status: design approved in conversation, section by section; s
 
 ## 1. Goal and constraints
 
-**Outcome.** One private repo, `aaronbcarlisle/abc-claude`, holds the owner's Claude Code user configuration. Every machine runs the same workflow: the same global rules, skills, agents, commands, hooks, statusline, settings and plugin set. Changes flow both ways: edit and push from home or work, pull on the other.
+**Outcome.** One repo, `aaronbcarlisle/abc-claude`, holds the owner's Claude Code user configuration. Every machine runs the same workflow: the same global rules, skills, agents, commands, hooks, statusline, settings and plugin set. Changes flow both ways: edit and push from one machine, pull on the others.
 
 **Owner requirements**
-- A private repo, as generic as possible.
+- A repo as generic as possible.
 - Install-time prompts for values that really are machine-specific.
 - Mirrors abc-vim (`aaronbcarlisle/abc-vim`, default branch `master`):
   - idempotent `install.sh` and `install.ps1`
@@ -18,7 +18,7 @@ Date: 2026-09-26. Status: design approved in conversation, section by section; s
   - installs dependencies through whatever package manager is available
 
 **Constraints**
-- The work machine runs Windows with no admin rights and no Developer Mode, so there are no symlinks.
+- Some machines run Windows with no admin rights and no Developer Mode, so there are no symlinks.
 - Sync is two-way. Copying files out of a checkout would break that, which is why the repo *is* `~/.claude`.
 - Every machine that uses the repo has Git installed. On Windows, that means Git for Windows, which provides Git Bash.
 
@@ -37,13 +37,13 @@ Date: 2026-09-26. Status: design approved in conversation, section by section; s
 
 | Decision | Why |
 |---|---|
-| The repo is `~/.claude`, with a whitelist `.gitignore` | No symlinks at work. It keeps two-way sync and matches abc-vim |
+| The repo is `~/.claude`, with a whitelist `.gitignore` | No symlinks without Developer Mode. It keeps two-way sync and matches abc-vim |
 | Skills are tracked with a deny-list (`synced/` and `.trash/` ignored), not a per-skill whitelist | A new skill syncs automatically. If a new managed folder appears, it shows as untracked; nothing is silently skipped |
 | `settings.json` is tracked directly, with `$HOME` paths | Hook and statusline commands run in Git Bash on Windows, and `~`/`$HOME` expand there (verified live, launching from both PowerShell and Git Bash). Claude Code has no user-level settings layering, and the owner expects differences between machines to be rare |
 | `settings.json` `enabledPlugins` / `extraKnownMarketplaces` is the plugin manifest | It's already tracked, and it changes when plugins are toggled |
 | frontend-design, playwright and pr-review-toolkit are dropped | Disabled and unused. They're uninstalled here and removed from `enabledPlugins` before the first commit |
 | Machine-local notes go in an untracked `rules/local.md` | `rules/*.md` auto-loads, so no `@import` or import approval is needed |
-| The repo is private | It's pushed to from work, so work-derived content must never be published. Going public later is easy; going back to private is not |
+| The repo is public | Every machine can install it without a sign-in. So nothing machine-specific, confidential or work-derived goes in tracked files |
 | No `--dry-run` | It would duplicate every step. Backups and download-and-inspect already cover the first run |
 
 ## 3. Repo layout and `.gitignore`
@@ -196,7 +196,7 @@ The manifest is `enabledPlugins` (`"name@marketplace": true|false`) plus `extraK
 
 **Exit codes:** 1 for a fatal error, 0 otherwise, including runs with warnings.
 
-**README usage.** The repo is private, so raw URLs need a sign-in. Two routes:
+**README usage.** Two routes (the README has the current commands):
 - **Download and inspect:**
   1. `gh api repos/aaronbcarlisle/abc-claude/contents/install.ps1 -H "Accept: application/vnd.github.raw" > install.ps1`
   2. Review the file.
@@ -227,7 +227,7 @@ The README also warns that the installer installs packages and changes `~/.claud
 - **CI:** GitHub Actions on `windows-latest` and `ubuntu-latest` runs the suite on every PR.
 - **Manual gates (owner):**
   1. After merge, adopt on the owner's machine and check that the statusline and hooks still work.
-  2. The first real run on the work machine.
+  2. The first real run on a machine without admin rights.
 
 ## 10. Build and seeding approach
 

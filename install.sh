@@ -2,11 +2,11 @@
 # ============================================================================
 # abc-claude - installer for Linux, macOS and Git Bash on Windows
 #
-# The repo is private, so download it signed in, inspect it, then run it:
-#   gh api repos/aaronbcarlisle/abc-claude/contents/install.sh -H "Accept: application/vnd.github.raw" > install.sh
-#   less install.sh   # review before running
-#   sh install.sh [--yes] [--prune] [--force]
-# Or run it from a clone: gh repo clone aaronbcarlisle/abc-claude <dir>; sh <dir>/install.sh
+# Download it, inspect it, then run it:
+#   curl -fsSL https://raw.githubusercontent.com/aaronbcarlisle/abc-claude/master/install.sh -o abc-claude-install.sh
+#   less abc-claude-install.sh   # review before running
+#   sh abc-claude-install.sh [--yes] [--prune] [--force]
+# Or run it from a clone: git clone https://github.com/aaronbcarlisle/abc-claude.git <dir>; sh <dir>/install.sh
 #
 # Idempotent and safe to re-run. It will:
 #   1. Install missing dependencies (git, python) with your package manager.
@@ -20,6 +20,8 @@
 #   4. Create rules/local.md and set this repo's git identity.
 #   5. Report managed settings and check that python resolves.
 #   6. Install the marketplaces and plugins listed in settings.json.
+#   7. Install the media tools the watch plugin needs, and warn about other
+#      programs the enabled plugins need.
 # ============================================================================
 
 set -eu
@@ -139,7 +141,7 @@ install_deps() {
         info "Installed 'python'."
     fi
     if ! have gh; then
-        info "Optional 'gh' is not on PATH: it is only needed to download the installer or sign in to GitHub."
+        warn "'gh' is not on PATH: /land, the PR review loop and the merge checks need it. Install it from https://cli.github.com, then run gh auth login."
     fi
 }
 
@@ -595,7 +597,9 @@ check_python() {
 
 # --- plugin sync ------------------------------------------------------------
 # manifest: "P<TAB>id" per enabledPlugins key, "M<TAB>name<TAB>source" per
-# extraKnownMarketplaces entry. ids/names: one per line from CLI JSON on stdin.
+# extraKnownMarketplaces entry. enabled: the ids set to true, one per line.
+# ids/names: one per line from CLI JSON on stdin, without Claude Code's own
+# @builtin plugins.
 PLUGINS_PY='
 import json, sys
 mode = sys.argv[1]
@@ -608,9 +612,13 @@ if mode == "manifest":
         arg = {"github": src.get("repo"), "git": src.get("url"), "url": src.get("url"),
                "directory": src.get("path"), "file": src.get("path")}.get(src.get("source")) or ""
         lines.append("M\t" + name + "\t" + arg)
+elif mode == "enabled":
+    with open(sys.argv[2], encoding="utf-8-sig") as f:
+        lines = [pid for pid, on in (json.load(f).get("enabledPlugins") or {}).items() if on]
 else:
     key = "id" if mode == "ids" else "name"
     lines = [str(item[key]) for item in json.load(sys.stdin.buffer) if isinstance(item, dict) and item.get(key)]
+    lines = [line for line in lines if not line.endswith("@builtin")]
 sys.stdout.buffer.write("".join(line + "\n" for line in lines).encode("utf-8"))
 '
 
@@ -710,6 +718,60 @@ plugin_sync() {
     rm -f "$snapshot"
 }
 
+# --- plugin tools -----------------------------------------------------------
+# need_tool CMD PLUGIN INSTALL_COMMAND - warn when an enabled plugin's program is missing.
+need_tool() {
+    if printf '%s\n' "$enabled" | grep -Fqx -- "$2@claude-plugins-official" && ! have "$1"; then
+        warn "'$1' is not on PATH: the $2 plugin needs it. Install it with: $3"
+    fi
+}
+
+# install_yt_dlp - from brew, else from PyPI: sites break old releases, and
+# distribution packages lag behind.
+install_yt_dlp() {
+    if have brew; then brew install yt-dlp; return; fi
+    have pipx || install_pkg pipx python-pipx || return 1
+    pipx install "yt-dlp[default,curl-cffi]" || return 1
+    have yt-dlp || info "Run pipx ensurepath to put yt-dlp on PATH."
+}
+
+# install_deno - brew and pacman package it; apt, dnf and zypper don't.
+install_deno() {
+    if have brew; then brew install deno; return; fi
+    if have pacman; then install_pkg deno; return; fi
+    info "Install Deno from https://docs.deno.com/runtime/getting_started/installation/ (yt-dlp needs it for YouTube)."
+    return 1
+}
+
+# media_tool NAME WINGET_ID UNIX_COMMAND... - install a media tool; a failure
+# is only a warning. winget's exit code decides, because a new PATH entry
+# doesn't reach this shell.
+media_tool() {
+    tool=$1; winget_id=$2; shift 2
+    warn "'$tool' is not installed - attempting to install it..."
+    if [ "$IS_WINDOWS" = 1 ]; then
+        set -- winget install --id "$winget_id" -e --scope user --source winget \
+            --accept-source-agreements --accept-package-agreements
+    fi
+    if "$@" </dev/null; then info "Installed '$tool'."; else warn "Could not install '$tool': the watch plugin needs it."; fi
+}
+
+plugin_tools() {
+    enabled=$("$PY" -c "$PLUGINS_PY" enabled "$TARGET/settings.json") || {
+        warn "Could not read settings.json - skipping the plugin tools check."
+        return 0
+    }
+    need_tool pyright-langserver pyright-lsp "npm install -g pyright"
+    need_tool csharp-ls csharp-lsp "dotnet tool install --global csharp-ls (needs the .NET SDK; on .NET 10 add --version 0.28.0)"
+    need_tool npx chrome-devtools-mcp "Node.js, from https://nodejs.org"
+    if printf '%s\n' "$enabled" | grep -Fqx "watch@claude-video"; then
+        # ffprobe comes in the ffmpeg package, and the plugin needs both.
+        if ! have ffmpeg || ! have ffprobe; then media_tool ffmpeg Gyan.FFmpeg install_pkg ffmpeg; fi
+        have yt-dlp || media_tool yt-dlp yt-dlp.yt-dlp install_yt_dlp
+        have deno || media_tool deno DenoLand.Deno install_deno
+    fi
+}
+
 # --- summary ----------------------------------------------------------------
 summary() {
     if [ -n "$BACKUPS" ]; then
@@ -737,4 +799,5 @@ setup_identity
 report_managed
 check_python
 plugin_sync
+plugin_tools
 summary
