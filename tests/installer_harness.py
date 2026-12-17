@@ -222,8 +222,11 @@ def system_dirs():
 def make_writable_and_remove(path):
     for dirpath, _dirs, files in os.walk(path):
         for name in files:
+            file = os.path.join(dirpath, name)
+            if os.path.islink(file):
+                continue   # chmod follows links: a shadow dir's would strip the real Python's execute bit
             try:
-                os.chmod(os.path.join(dirpath, name), stat.S_IWRITE | stat.S_IREAD)
+                os.chmod(file, stat.S_IWRITE | stat.S_IREAD)
             except OSError:
                 pass
     shutil.rmtree(path, ignore_errors=True)

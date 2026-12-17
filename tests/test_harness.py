@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import unittest
 
@@ -34,6 +35,19 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(env["GIT_CONFIG_GLOBAL"], str(self.sb.gitconfig))
         self.assertTrue(env["PATH"].startswith(str(self.sb.bin) + os.pathsep))
         self.assertNotIn("CLAUDE_CONFIG_DIR", self.sb.env(CLAUDE_CONFIG_DIR=None))
+
+    @unittest.skipIf(os.name == "nt", "the shadow directories are copies on Windows")
+    def test_cleanup_leaves_symlink_targets_alone(self):
+        # env_without's shadow directories link to the real system programs, Python included.
+        outside = self.sb.root.parent / (self.sb.root.name + "-outside")
+        outside.mkdir()
+        self.addCleanup(shutil.rmtree, outside, True)
+        target = outside / "tool"
+        target.write_bytes(b"#!/bin/sh\n")
+        target.chmod(0o755)
+        (self.sb.root / "link").symlink_to(target)
+        self.sb.cleanup()
+        self.assertEqual(target.stat().st_mode & 0o777, 0o755)
 
     def test_translate_flag(self):
         self.assertEqual(h.translate_flag("--yes", "sh"), "--yes")
