@@ -9,7 +9,8 @@
 # Or run it from a clone: git clone https://github.com/aaronbcarlisle/abc-claude.git <dir>; sh <dir>/install.sh
 #
 # Idempotent and safe to re-run. It will:
-#   1. Install missing dependencies (git, python) with your package manager.
+#   1. Install missing dependencies (git, python) with your package manager,
+#      and offer gh.
 #   2. Find the source: the checkout it runs from, or ABC_CLAUDE_REPO.
 #   3. Make ~/.claude (or $CLAUDE_CONFIG_DIR) a working tree of the repo,
 #      backing up any file it replaces to <path>.bak.<yyyyMMddHHmmss>.
@@ -19,17 +20,21 @@
 #      Untracked files are never touched, unless the repo now tracks them.
 #   4. Create rules/local.md and set this repo's git identity.
 #   5. Report managed settings and check that python resolves.
-#   6. Install the marketplaces and plugins listed in settings.json.
-#   7. Install the media tools the watch plugin needs, and warn about other
-#      programs the enabled plugins need.
+#   6. Offer Claude Code, then install the marketplaces and plugins listed in
+#      settings.json.
+#   7. Offer the programs the enabled plugins need, install the media tools
+#      the watch plugin needs, and warn about what is still missing.
 # ============================================================================
 
 set -eu
+# With stdin closed, the pipe of a $(ask ...) would take fd 0 and its read would wait forever.
+[ -e /dev/fd/0 ] || exec </dev/null
 
 DEFAULT_REPO="https://github.com/aaronbcarlisle/abc-claude.git"
 REPO_URL="${ABC_CLAUDE_REPO:-$DEFAULT_REPO}"
 STAMP=$(date +%Y%m%d%H%M%S)
 TAB=$(printf '\t')
+CR=$(printf '\r')
 NL='
 '
 YES=0
@@ -55,6 +60,20 @@ case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*) IS_WINDOWS=1 ;;
 esac
 
+on_path() { case ":$PATH:" in *":$1:"*) return 0 ;; esac; return 1; }
+
+# The offered installers put programs here: on PATH before the checks, so a re-run finds them.
+# Only for this run: summary() names the ones a new terminal may lack.
+START_PATH=$PATH
+NEW_PATH_DIRS=""
+USER_BIN_DIRS=$HOME/.dotnet/tools:$HOME/.deno/bin:$HOME/.local/bin
+set -f; old_ifs=$IFS; IFS=:
+for dir in $USER_BIN_DIRS; do
+    on_path "$dir" || PATH=$dir:$PATH
+done
+IFS=$old_ifs; set +f
+export PATH
+
 # ask PROMPT DEFAULT - print the reply; DEFAULT under --yes, on empty input or at EOF.
 ask() {
     if [ "$YES" = 1 ]; then
@@ -64,7 +83,43 @@ ask() {
     printf '\033[0;32m[abc-claude]\033[0m %s [%s]: ' "$1" "$2" >&2
     reply=""
     IFS= read -r reply || true
+    reply=${reply%"$CR"}   # a Windows pipe ends its lines with CRLF
     if [ -n "$reply" ]; then printf '%s\n' "$reply"; else printf '%s\n' "$2"; fi
+}
+
+# offer NAME PROGRAM WHY COMMAND... - unless PROGRAM is on PATH, ask, then run COMMAND without stdin
+# to install NAME. PROGRAM being found decides, since a failed download piped into a shell exits 0.
+# WHY, if not empty, is the one warning for a declined or failed install.
+offer() {
+    if have "$2"; then return 0; fi
+    offer_name=$1; offer_program=$2; offer_why=$3; shift 3
+    case "$(ask "Install $offer_name? (y/n)" y)" in
+        [Yy]*) ;;
+        *)
+            if [ -n "$offer_why" ]; then warn "$offer_why"; fi
+            return 0 ;;
+    esac
+    "$@" </dev/null || :
+    if ! have "$offer_program"; then
+        warn "Could not install '$offer_name'.${offer_why:+ $offer_why}"
+        return 0
+    fi
+    info "Installed '$offer_name'."
+    note_user_dir "$offer_program"
+}
+
+# note_user_dir PROGRAM - when PROGRAM is in a user directory that wasn't on the starting PATH,
+# have summary() name that directory.
+note_user_dir() {
+    user_dir=$(command -v "$1") || return 0
+    user_dir=${user_dir%/*}
+    case ":$USER_BIN_DIRS:" in
+        *":$user_dir:"*)
+            case ":$START_PATH:$NEW_PATH_DIRS" in
+                *":$user_dir:"*) ;;
+                *) NEW_PATH_DIRS="$NEW_PATH_DIRS$user_dir:" ;;
+            esac ;;
+    esac
 }
 
 # --- arguments --------------------------------------------------------------
@@ -89,24 +144,89 @@ for arg in "$@"; do
 done
 
 # --- dependencies -----------------------------------------------------------
-# install_pkg PKG [ALT] - install with the first package manager found (ALT is
-# the name on pacman, brew and port); sudo only when not root.
-install_pkg() {
+# pkg_command PKG [ALT] - print the command that installs PKG with the first package manager
+# found (ALT is the name on pacman, brew and port), with sudo when not root; fail without one.
+pkg_command() {
     alt="${2:-$1}"
-    SUDO=""
-    if [ "$(id -u)" -ne 0 ] && have sudo; then SUDO="sudo"; fi
-    if   have apt-get; then $SUDO apt-get update && $SUDO apt-get install -y "$1"
-    elif have dnf;     then $SUDO dnf install -y "$1"
-    elif have yum;     then $SUDO yum install -y "$1"
-    elif have pacman;  then $SUDO pacman -S --noconfirm "$alt"
-    elif have zypper;  then $SUDO zypper install -y "$1"
-    elif have apk;     then $SUDO apk add "$1"
-    elif have brew;    then brew install "$alt"
-    elif have port;    then $SUDO port install "$alt"
-    else
-        err "No supported package manager found."
+    as=""
+    if [ "$(id -u)" -ne 0 ]; then as="sudo "; fi
+    if   have apt-get; then printf '%s\n' "${as}apt-get update && ${as}apt-get install -y $1"
+    elif have dnf;     then printf '%s\n' "${as}dnf install -y $1"
+    elif have yum;     then printf '%s\n' "${as}yum install -y $1"
+    elif have pacman;  then printf '%s\n' "${as}pacman -S --noconfirm $alt"
+    elif have zypper;  then printf '%s\n' "${as}zypper install -y $1"
+    elif have apk;     then printf '%s\n' "${as}apk add $1"
+    elif have brew;    then printf '%s\n' "brew install $alt"
+    elif have port;    then printf '%s\n' "${as}port install $alt"
+    else return 1
+    fi
+}
+
+# install_pkg PKG [ALT] - run pkg_command's command. Without a package manager or sudo it
+# says what to run instead.
+install_pkg() {
+    if ! pkg_cmd=$(pkg_command "$@"); then
+        err "No supported package manager found: install the '$1' package with yours."
         return 1
     fi
+    case "$pkg_cmd" in
+        sudo\ *)
+            if ! have sudo; then
+                err "There is no sudo: as root, run $(printf '%s\n' "$pkg_cmd" | sed 's/sudo //g')"
+                return 1
+            fi ;;
+    esac
+    sh -c "$pkg_cmd"
+}
+
+# install_hint WINGET_ID PKG [ALT] - the command system_install runs, for a message.
+install_hint() {
+    if [ "$IS_WINDOWS" = 1 ]; then printf '%s\n' "winget install --id $1 -e"; return; fi
+    shift
+    pkg_command "$@" || printf "your package manager's '%s' package\n" "$1"
+}
+
+# refresh_path - add what installers put on the Windows registry PATH to this shell's PATH.
+refresh_path() {
+    # UTF-8, not the OEM code page a pipe gets, so a non-ASCII user name survives.
+    registry=$(powershell -NoProfile -Command "[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')" </dev/null | tr -d '\r') || registry=""
+    if [ -z "$registry" ]; then return 0; fi
+    registry=$(cygpath -u -p "$registry") || return 0
+    set -f; old_ifs=$IFS; IFS=:
+    for dir in $registry; do
+        # An empty field (from ';;') would search the current directory.
+        [ -n "$dir" ] || continue
+        on_path "$dir" || PATH=$PATH:$dir
+    done
+    IFS=$old_ifs; set +f
+}
+
+# winget_install ID [OPTION...] - install with winget, then pick up its PATH changes even when it
+# fails: it does for a package that is installed but wasn't on this shell's PATH.
+winget_install() {
+    id=$1; shift
+    set -- winget install --id "$id" -e "$@" --source winget --accept-source-agreements --accept-package-agreements
+    if ! have winget; then
+        err "winget is missing: install App Installer from the Microsoft Store, then run $*"
+        return 1
+    fi
+    if "$@"; then status=0; else status=$?; fi
+    refresh_path
+    return "$status"
+}
+
+# system_install WINGET_ID PKG [ALT] - winget on Windows, the system's package manager elsewhere.
+system_install() {
+    if [ "$IS_WINDOWS" = 1 ]; then winget_install "$1"; return; fi
+    shift
+    install_pkg "$@"
+}
+
+# run_script URL COMMAND... - pipe the script at URL into COMMAND once all of it has arrived.
+run_script() {
+    script=$(curl -fsSL "$1") || return 1
+    shift
+    printf '%s\n' "$script" | "$@"
 }
 
 # find_python - set PY to the first of python, python3 that runs.
@@ -126,7 +246,7 @@ missing_dep() {
     if [ "$IS_WINDOWS" = 1 ]; then
         die "Install '$1' (winget, or run install.ps1 from PowerShell), then re-run."
     fi
-    install_pkg "$2" "${3:-$2}" || die "Could not install '$1'. Install it manually and re-run."
+    install_pkg "$2" "${3:-$2}" </dev/null || die "Could not install '$1'. Install it manually and re-run."
 }
 
 install_deps() {
@@ -140,8 +260,24 @@ install_deps() {
         find_python || die "Could not install 'python'. Install it manually and re-run."
         info "Installed 'python'."
     fi
+    # The hooks and the statusline run python, which Debian and Ubuntu leave to this package.
+    if ! have python && have apt-get; then
+        install_pkg python-is-python3 </dev/null || :
+    fi
     if ! have gh; then
-        warn "'gh' is not on PATH: /land, the PR review loop and the merge checks need it. Install it from https://cli.github.com, then run gh auth login."
+        offer gh gh "'gh' is not on PATH: /land, the PR review loop and the merge checks need it. Install it with: $(install_hint GitHub.cli gh)" \
+            system_install GitHub.cli gh
+        if have gh; then info "Sign in to GitHub with: gh auth login"; fi
+    fi
+}
+
+# offer_claude - offer Claude Code from its official installer. claude.ai/install.sh exits 1 on
+# Git Bash, so there the PowerShell one runs, in a child PowerShell.
+offer_claude() {
+    if [ "$IS_WINDOWS" = 1 ]; then
+        offer "Claude Code" claude "" powershell -NoProfile -Command "irm https://claude.ai/install.ps1 | iex"
+    else
+        offer "Claude Code" claude "" run_script https://claude.ai/install.sh bash
     fi
 }
 
@@ -711,7 +847,9 @@ plugin_sync() {
         fi
     fi
     # After prune too: claude plugin uninstall may rewrite settings.json as well.
-    if ! cmp -s "$snapshot" "$settings"; then
+    # git, not cmp, which a minimal Fedora lacks; --no-filters hashes the bytes as they are.
+    hashes=$(git -C "$TARGET" hash-object --no-filters -- "$snapshot" "$settings")
+    if [ "${hashes%%"$NL"*}" != "${hashes#*"$NL"}" ]; then
         cp "$snapshot" "$settings"
         info "Restored settings.json after the claude CLI changed it: the tracked file is the plugin manifest."
     fi
@@ -719,11 +857,57 @@ plugin_sync() {
 }
 
 # --- plugin tools -----------------------------------------------------------
-# need_tool CMD PLUGIN INSTALL_COMMAND - warn when an enabled plugin's program is missing.
+plugin_enabled() { printf '%s\n' "$enabled" | grep -Fqx -- "$1"; }
+
+# need_tool CMD PLUGINS HINT NAME COMMAND... - when an enabled plugin of PLUGINS needs CMD and it is
+# missing, offer to install NAME with COMMAND; one warning, with HINT, when CMD stays missing.
 need_tool() {
-    if printf '%s\n' "$enabled" | grep -Fqx -- "$2@claude-plugins-official" && ! have "$1"; then
-        warn "'$1' is not on PATH: the $2 plugin needs it. Install it with: $3"
+    if have "$1"; then return 0; fi
+    needed_by=""
+    for plugin in $2; do
+        if plugin_enabled "$plugin@claude-plugins-official"; then needed_by=$plugin; break; fi
+    done
+    if [ -z "$needed_by" ]; then return 0; fi
+    need_cmd=$1; need_name=$4
+    why="'$need_cmd' is not on PATH: the $needed_by plugin needs it. Install it with: $3"
+    shift 4
+    # npm or dotnet is missing when its own offer was declined or failed.
+    if have "$1"; then offer "$need_name" "$need_cmd" "$why" "$@"; else warn "$why"; fi
+}
+
+# install_node_tarball - Node.js 24 LTS from nodejs.org into ~/.local, checked against its
+# SHASUMS256.txt before anything is unpacked.
+install_node_tarball() {
+    case "$(uname -m)" in
+        x86_64) arch=x64 ;;
+        aarch64|arm64) arch=arm64 ;;
+        *) err "nodejs.org has no Linux build for $(uname -m)."; return 1 ;;
+    esac
+    base=https://nodejs.org/dist/latest-v24.x
+    sum=$(curl -fsSL "$base/SHASUMS256.txt" | grep -- "-linux-$arch\.tar\.gz\$") || return 1
+    archive=${sum##* }
+    top=${archive%.tar.gz}
+    work=$(mktemp -d)
+    info "Downloading $archive."
+    if curl -fsSL "$base/$archive" -o "$work/$archive" \
+        && (cd "$work" && printf '%s\n' "$sum" | sha256sum -c --quiet -) \
+        && mkdir -p "$HOME/.local" \
+        && tar -xzf "$work/$archive" -C "$HOME/.local" --strip-components=1 --no-same-owner \
+            "$top/bin" "$top/include" "$top/lib" "$top/share"; then
+        status=0
+    else
+        status=1
     fi
+    rm -rf "$work"
+    return "$status"
+}
+
+# install_node - apt's Node.js is too old for the plugins, so apt systems get the tarball.
+install_node() {
+    if [ "$IS_WINDOWS" = 1 ]; then winget_install OpenJS.NodeJS.LTS; return; fi
+    if have apt-get; then install_node_tarball; return; fi
+    if have brew; then brew install node; return; fi
+    install_pkg nodejs npm
 }
 
 # install_yt_dlp - from brew, else from PyPI: sites break old releases, and
@@ -731,29 +915,26 @@ need_tool() {
 install_yt_dlp() {
     if have brew; then brew install yt-dlp; return; fi
     have pipx || install_pkg pipx python-pipx || return 1
-    pipx install "yt-dlp[default,curl-cffi]" || return 1
-    have yt-dlp || info "Run pipx ensurepath to put yt-dlp on PATH."
+    pipx install "yt-dlp[default,curl-cffi]"
 }
 
-# install_deno - brew and pacman package it; apt, dnf and zypper don't.
+# install_deno - brew and pacman package it; elsewhere deno.land's installer runs, with
+# CI set so it opens no prompts of its own on /dev/tty.
 install_deno() {
+    if [ "$IS_WINDOWS" = 1 ]; then winget_install DenoLand.Deno --scope user; return; fi
     if have brew; then brew install deno; return; fi
     if have pacman; then install_pkg deno; return; fi
-    info "Install Deno from https://docs.deno.com/runtime/getting_started/installation/ (yt-dlp needs it for YouTube)."
-    return 1
+    have unzip || install_pkg unzip || return 1
+    run_script https://deno.land/install.sh env CI=1 sh -s -- --no-modify-path
 }
 
 # media_tool NAME WINGET_ID UNIX_COMMAND... - install a media tool; a failure
-# is only a warning. winget's exit code decides, because a new PATH entry
-# doesn't reach this shell.
+# is only a warning.
 media_tool() {
     tool=$1; winget_id=$2; shift 2
     warn "'$tool' is not installed - attempting to install it..."
-    if [ "$IS_WINDOWS" = 1 ]; then
-        set -- winget install --id "$winget_id" -e --scope user --source winget \
-            --accept-source-agreements --accept-package-agreements
-    fi
-    if "$@" </dev/null; then info "Installed '$tool'."; else warn "Could not install '$tool': the watch plugin needs it."; fi
+    if [ "$IS_WINDOWS" = 1 ]; then set -- winget_install "$winget_id" --scope user; fi
+    if "$@" </dev/null; then info "Installed '$tool'."; note_user_dir "$tool"; else warn "Could not install '$tool': the watch plugin needs it."; fi
 }
 
 plugin_tools() {
@@ -761,14 +942,24 @@ plugin_tools() {
         warn "Could not read settings.json - skipping the plugin tools check."
         return 0
     }
-    need_tool pyright-langserver pyright-lsp "npm install -g pyright"
-    need_tool csharp-ls csharp-lsp "dotnet tool install --global csharp-ls (needs the .NET SDK; on .NET 10 add --version 0.28.0)"
-    need_tool npx chrome-devtools-mcp "Node.js, from https://nodejs.org"
-    if printf '%s\n' "$enabled" | grep -Fqx "watch@claude-video"; then
+    if [ "$IS_WINDOWS" = 0 ] && have apt-get; then
+        node_hint="re-run this installer: it unpacks the Node.js 24 LTS tarball from https://nodejs.org/dist/latest-v24.x/ into ~/.local"
+    else
+        node_hint=$(install_hint OpenJS.NodeJS.LTS nodejs npm)
+    fi
+    need_tool npx "chrome-devtools-mcp pyright-lsp" "$node_hint" Node.js install_node
+    # A distribution's npm installs globals under the root-owned /usr.
+    if [ "$(uname -s)" = Linux ]; then set -- --prefix "$HOME/.local"; else set --; fi
+    need_tool pyright-langserver pyright-lsp "npm install -g pyright${1:+ $*}" pyright npm install -g pyright "$@"
+    need_tool dotnet csharp-lsp "$(install_hint Microsoft.DotNet.SDK.10 dotnet-sdk-10.0 dotnet-sdk)" ".NET 10 SDK" \
+        system_install Microsoft.DotNet.SDK.10 dotnet-sdk-10.0 dotnet-sdk
+    need_tool csharp-ls csharp-lsp "dotnet tool install --global csharp-ls --version 0.28.0" \
+        csharp-ls dotnet tool install --global csharp-ls --version 0.28.0
+    if plugin_enabled "watch@claude-video"; then
         # ffprobe comes in the ffmpeg package, and the plugin needs both.
         if ! have ffmpeg || ! have ffprobe; then media_tool ffmpeg Gyan.FFmpeg install_pkg ffmpeg; fi
         have yt-dlp || media_tool yt-dlp yt-dlp.yt-dlp install_yt_dlp
-        have deno || media_tool deno DenoLand.Deno install_deno
+        offer deno deno "" install_deno
     fi
 }
 
@@ -785,6 +976,12 @@ summary() {
             printf '%s\n' "$local_only" | sed 's/^/    /'
         fi
     fi
+    set -f; old_ifs=$IFS; IFS=:
+    for dir in $NEW_PATH_DIRS; do
+        rel=${dir#"$HOME"/}
+        info "~/$rel was not on PATH when this run started. If a new terminal doesn't find what was installed there, add this line to ~/.bashrc (abc-bash's .bashrc already has it): export PATH=\"\$HOME/$rel:\$PATH\""
+    done
+    IFS=$old_ifs; set +f
     if [ "$WARNINGS" -gt 0 ]; then info "Done with $WARNINGS warning(s)."; else info "Done."; fi
 }
 
@@ -798,6 +995,7 @@ setup_local_md
 setup_identity
 report_managed
 check_python
+offer_claude
 plugin_sync
 plugin_tools
 summary

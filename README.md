@@ -4,11 +4,18 @@ Claude Code user configuration (`~/.claude`) with idempotent installers for Wind
 
 The repo *is* `~/.claude`. A whitelist `.gitignore` tracks only the shared config. What Claude Code owns there (`projects/`, `plugins/`, sessions, history, credentials) stays untracked, and the installer never touches it. Edit and push from one machine; pull on the others.
 
-> **Before you run it:** the installer installs missing packages (git, python, and ffmpeg, yt-dlp and deno for the `watch` plugin) and turns `~/.claude` into a git working tree. It backs up every file it replaces first, to `<path>.bak.<yyyyMMddHHmmss>`. Close running Claude Code sessions before you start: they can hold files open.
+> **Before you run it:** the installer installs missing packages (git, python, and ffmpeg and yt-dlp for the `watch` plugin), offers the other programs it needs, and turns `~/.claude` into a git working tree. It backs up every file it replaces first, to `<path>.bak.<yyyyMMddHHmmss>`. Close running Claude Code sessions before you start: they can hold files open.
 
 ## Install
 
-You need [Claude Code](https://code.claude.com/docs/en/setup) first: without `claude` on PATH, the installer sets up everything except the plugins, and you re-run it later. The installer gets git and python itself. [Other programs](#other-programs) lists what it doesn't install.
+On a new Linux machine, get git and curl first:
+
+```sh
+sudo apt update && sudo apt install -y git curl   # Debian, Ubuntu
+sudo dnf install -y git                           # Fedora
+```
+
+The installer does the rest. It asks `Install <name>? (y/n) [y]` before it installs Claude Code, gh, Node.js, pyright, the .NET 10 SDK, csharp-ls or deno; Enter means yes. Afterwards, sign in with `claude` and `gh auth login`.
 
 ### Download and inspect
 
@@ -41,20 +48,15 @@ That's the Unix form. In PowerShell, run `powershell -ExecutionPolicy Bypass -Fi
 
 ### Other programs
 
-The installer warns when one of these is missing, but leaves installing it to you:
-
-| Program | Needed for | Install |
-|---|---|---|
-| `gh`, signed in with `gh auth login` | `/land`, `/finalize-stack`, the PR review loop, the merge check in `hooks/bash_guard.py`, `post_merge_cleanup.py` | [cli.github.com](https://cli.github.com), or `winget install --id GitHub.cli -e` |
-| Node.js (`npx`) | the `chrome-devtools-mcp` plugin | [nodejs.org](https://nodejs.org), or `winget install --id OpenJS.NodeJS.LTS -e` |
-| `pyright-langserver` | the `pyright-lsp` plugin | `npm install -g pyright` |
-| `csharp-ls` | the `csharp-lsp` plugin | `dotnet tool install --global csharp-ls`. Needs the .NET SDK. On the .NET 10 SDK the latest version fails to install: add `--version 0.28.0` |
+`gh`, signed in with `gh auth login`, is for `/land`, `/finalize-stack`, the PR review loop, the merge check in `hooks/bash_guard.py` and `post_merge_cleanup.py`. The plugins' programs are in step 7 below.
 
 It doesn't check these: `ruff` and `clang-tidy` for `hooks/lint_edit.py`, which skips a tool that's missing, and PowerShell 7.2 or later (`pwsh`) for `scripts/autopilot.ps1`.
 
 ## What it does
 
-1. **Dependencies:** installs git and python if they're missing. It needs git 2.28 or later (for `git init -b`); upgrade an older git first. On Windows it tries winget (`--scope user`), then choco, then scoop. Elsewhere it uses the first of apt-get, dnf, yum, pacman, zypper, apk, brew and port that it finds. On Windows it never needs admin; on Linux it uses `sudo` unless you're root. It warns if `gh` is missing.
+Each offer below asks `Install <name>? (y/n) [y]` only when the program isn't on PATH; Enter, end of input and `--yes` (`-Yes`) mean yes. A declined or failed install is one warning that names the command to run, and the run goes on; so is a package the installer can't install (no package manager it knows, or not root and no `sudo`). `~/.local/bin` and `~/.dotnet/tools` (and `~/.deno/bin` outside Windows) go on PATH for the installer's own run only, so a program installed there is found in the same run and by the next one. The installer never edits a profile or the registry PATH: when it installs into one of these directories and the directory wasn't on PATH when the run started, it ends by naming it and saying how to add it (the `export PATH=...` line for `~/.bashrc`, which abc-bash's `.bashrc` already has; on Windows, your user Path, if Anthropic's installer didn't add it).
+
+1. **Dependencies:** installs git and python if they're missing, and `python-is-python3` on apt systems that only have `python3`. It needs git 2.28 or later (for `git init -b`); upgrade an older git first. On Windows it tries winget (`--scope user`), then choco, then scoop. Elsewhere it uses the first of apt-get, dnf, yum, pacman, zypper, apk, brew and port that it finds. On Windows it never needs admin; on Linux it uses `sudo` unless you're root. Then it offers `gh` (winget `GitHub.cli`, or the system package).
 2. **Source:** the checkout it runs from, if that's an abc-claude checkout; otherwise `ABC_CLAUDE_REPO`.
 3. **Bootstrap** `~/.claude` (or `CLAUDE_CONFIG_DIR`), depending on what's there:
    - **Nothing:** clones the repo.
@@ -63,8 +65,13 @@ It doesn't check these: `ruff` and `clang-tidy` for `hooks/lint_edit.py`, which 
    - **A folder that isn't a git repo:** adopts it in place. Files that differ from the repo are backed up, then the tracked files are written. Files that exist only locally are listed, so you can commit or delete them.
 4. **Machine-local:** creates the untracked `rules/local.md` from `templates/local.md`, after asking for a machine label and whether admin rights or Developer Mode are available. It also sets this repo's git `user.name` and `user.email`.
 5. **Checks:** reports any managed (policy) settings file and the keys in it that affect this config. Checks that `python` resolves from bash.
-6. **Plugin sync:** adds the marketplaces in `extraKnownMarketplaces` and installs each plugin in `enabledPlugins` that's missing. That includes plugins set to `false`, since `settings.json` keeps their on/off state. Plugins that are installed but not listed are reported, except the ones built into Claude Code.
-7. **Plugin tools:** installs what the `watch` plugin ([claude-video](https://github.com/bradautomates/claude-video)) needs, if the plugin is enabled: `ffmpeg`, `yt-dlp`, and `deno` for YouTube. Windows uses the package managers from step 1 (`install.sh` in Git Bash uses winget only); macOS uses brew; Linux uses the system package manager for ffmpeg and `pipx` for yt-dlp. On Linux distributions without a deno package it prints the link instead. Then it warns about the other programs the enabled plugins need. A failure here is only a warning. Open a new terminal afterwards, so the new programs are on PATH.
+6. **Plugin sync:** offers Claude Code if `claude` is missing, from its official installer (`claude.ai/install.sh`, or `install.ps1` on Windows, which Git Bash runs in a child PowerShell). Then it adds the marketplaces in `extraKnownMarketplaces` and installs each plugin in `enabledPlugins` that's missing. That includes plugins set to `false`, since `settings.json` keeps their on/off state. Plugins that are installed but not listed are reported, except the ones built into Claude Code.
+7. **Plugin tools:** offers the programs the enabled plugins need:
+   - Node.js (`npx`), for `chrome-devtools-mcp` and `pyright-lsp`: winget `OpenJS.NodeJS.LTS` on Windows; on apt systems the Node.js 24 LTS tarball from nodejs.org (`latest-v24.x`), checked against its `SHASUMS256.txt` and unpacked into `~/.local` (apt's Node.js is too old); elsewhere the system package.
+   - pyright, for `pyright-lsp`: npm, into `~/.local` on Linux.
+   - The .NET 10 SDK, then `csharp-ls` 0.28.0 as a global dotnet tool, for `csharp-lsp` (the latest csharp-ls needs a newer SDK).
+
+   For the `watch` plugin ([claude-video](https://github.com/bradautomates/claude-video)), if it's enabled, it installs `ffmpeg` and `yt-dlp` and offers `deno`, which yt-dlp needs for YouTube. Windows uses the package managers from step 1 (`install.sh` in Git Bash uses winget only); macOS uses brew; Linux uses the system package manager for ffmpeg, `pipx` for yt-dlp and deno.land's installer for deno (with `unzip`, which it needs). Then it warns about any program an enabled plugin still lacks. Open a new terminal afterwards: packages installed system-wide are on PATH there, and the summary names any user directory you may still need to add.
 8. **Summary:** the backups made, local-only files and the warning count.
 
 Re-running is safe: on a clean checkout it changes nothing.

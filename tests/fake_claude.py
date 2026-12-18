@@ -47,6 +47,9 @@ def emit(text, stream=None):
 def main(argv):
     with open(os.environ["FAKE_CLAUDE_LOG"], "a", encoding="utf-8", newline="\n") as f:
         f.write(" ".join(argv) + "\n")
+    if os.environ.get("FAKE_PATH_LOG"):
+        with open(os.environ["FAKE_PATH_LOG"], "a", encoding="utf-8", newline="\n") as f:
+            f.write(os.environ["PATH"] + "\n")
     state = load_state()
     plugins, markets, fail = state["plugins"], state["marketplaces"], state.get("fail", [])
 
