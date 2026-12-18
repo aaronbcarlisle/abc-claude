@@ -16,6 +16,8 @@ import json
 import os
 import sys
 
+import fake_tool
+
 
 def load_state():
     with open(os.environ["FAKE_CLAUDE_STATE"], encoding="utf-8") as f:
@@ -53,9 +55,7 @@ def main(argv):
             f.write(os.environ["PATH"] + "\n")
     if os.environ.get("FAKE_STDIN_LOG") and (argv[:2] in (["plugin", "install"], ["plugin", "uninstall"])
                                              or argv[:3] == ["plugin", "marketplace", "add"]):
-        read = sys.stdin.buffer.read() if sys.stdin and not sys.stdin.isatty() else b""
-        with open(os.environ["FAKE_STDIN_LOG"], "a", encoding="utf-8", newline="\n") as f:
-            f.write("claude %d\n" % len(read))
+        fake_tool.append("FAKE_STDIN_LOG", "claude %d" % len(fake_tool.read_stdin()))
     state = load_state()
     plugins, markets, fail = state["plugins"], state["marketplaces"], state.get("fail", [])
 

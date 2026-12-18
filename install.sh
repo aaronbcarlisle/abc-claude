@@ -231,23 +231,20 @@ run_script() {
 
 # find_python - set PY to the first of python, python3 that runs.
 find_python() {
-    for candidate in python python3; do
-        if have "$candidate" && "$candidate" --version >/dev/null 2>&1; then
-            PY=$candidate
-            return 0
-        fi
-    done
     # The first match may be the Microsoft Store's alias, which only says how to get Python, ahead of a
     # winget Python: one further along PATH that runs goes first.
     for candidate in python python3; do
+        skipped=0
         set -f; old_ifs=$IFS; IFS=:
         for dir in $PATH; do
-            if [ -n "$dir" ] && [ -x "$dir/$candidate" ] && "$dir/$candidate" --version >/dev/null 2>&1; then
+            [ -n "$dir" ] && [ -x "$dir/$candidate" ] || continue
+            if "$dir/$candidate" --version >/dev/null 2>&1; then
                 IFS=$old_ifs; set +f
-                PATH=$dir:$PATH
+                [ "$skipped" = 0 ] || PATH=$dir:$PATH
                 PY=$candidate
                 return 0
             fi
+            skipped=1
         done
         IFS=$old_ifs; set +f
     done
