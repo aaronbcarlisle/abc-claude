@@ -111,7 +111,9 @@ def add_user_path(*dirs):
 
 
 def read_stdin():
-    return sys.stdin.buffer.read() if sys.stdin and not sys.stdin.isatty() else b""
+    # Windows PowerShell with a UTF-8 $OutputEncoding (as on GitHub's runners) sends `$null | exe` a lone BOM.
+    data = sys.stdin.buffer.read() if sys.stdin and not sys.stdin.isatty() else b""
+    return data.removeprefix(b"\xef\xbb\xbf")
 
 
 # --- the fakes ----------------------------------------------------------------
