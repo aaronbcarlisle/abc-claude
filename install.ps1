@@ -164,12 +164,20 @@ function Install-Claude {
     }
 }
 
-# The first of python, python3 that runs, or $null.
+# The first of python, python3 that runs, or $null. A match that doesn't run, such as the Microsoft
+# Store's alias ahead of a winget Python, is passed over, and the one that runs goes first on PATH.
 function Find-Python {
+    $exts = $env:PATHEXT -split ';'
     foreach ($candidate in @('python', 'python3')) {
-        if (Have $candidate) {
-            Invoke-Quiet $candidate @('--version') | Out-Null
-            if ($script:NativeExit -eq 0) { return $candidate }
+        $skipped = $false
+        foreach ($cmd in @(Get-Command $candidate -All -CommandType Application -ErrorAction SilentlyContinue)) {
+            if ($exts -notcontains $cmd.Extension) { $skipped = $true; continue }   # an extensionless file would open, not run
+            Invoke-Quiet $cmd.Source @('--version') | Out-Null
+            if ($script:NativeExit -eq 0) {
+                if ($skipped) { $env:Path = "$(Split-Path -Parent $cmd.Source);$env:Path" }
+                return $candidate
+            }
+            $skipped = $true
         }
     }
     return $null
@@ -178,7 +186,7 @@ function Find-Python {
 # Try every package manager present, in turn: winget (user scope), choco, scoop.
 # A failure exits 1, or only warns with -Optional.
 function Install-Package($Name, $WingetId, $ChocoId, $ScoopId, [scriptblock]$Found, [switch]$Optional) {
-    Write-Warn "'$Name' is not installed - attempting to install it..."
+    Write-Info "'$Name' is not installed - attempting to install it..."
     $managers = @(
         @{ Name = 'winget'; Args = @('install', '--id', $WingetId, '-e', '--scope', 'user', '--source', 'winget',
                                      '--accept-source-agreements', '--accept-package-agreements') },
@@ -710,14 +718,14 @@ function Invoke-PluginSync {
             Write-Warn "Marketplace $($m.Name) has a source type the installer can't add: add it with claude plugin marketplace add."
             $failed += "marketplace $($m.Name)"
         } else {
-            & claude plugin marketplace add $m.Source | Out-Host
+            $null | & claude plugin marketplace add $m.Source | Out-Host
             if ($LASTEXITCODE -eq 0) { $added += "marketplace $($m.Name)" }
             else { Write-Warn "Could not add marketplace $($m.Name) ($($m.Source))."; $failed += "marketplace $($m.Name)" }
         }
     }
     foreach ($id in $wanted) {
         if ($installed -contains $id) { $present += $id; continue }
-        & claude plugin install $id | Out-Host
+        $null | & claude plugin install $id | Out-Host
         if ($LASTEXITCODE -eq 0) { $added += $id } else { Write-Warn "Could not install $id."; $failed += $id }
     }
     if ($present.Count -gt 0) { Write-Info "Already present: $($present -join ', ')" }
@@ -730,7 +738,7 @@ function Invoke-PluginSync {
             if ($Prune -and -not $Yes) {
                 $answer = Ask "Uninstall $id (installed but not in settings.json)? (y/n)" 'n'
                 if ($answer -match '^[Yy]') {
-                    & claude plugin uninstall $id | Out-Host
+                    $null | & claude plugin uninstall $id | Out-Host
                     if ($LASTEXITCODE -eq 0) { Write-Info "Uninstalled $id." } else { Write-Warn "Could not uninstall $id." }
                 } else {
                     Write-Info "Kept $id."
@@ -810,6 +818,8 @@ function Write-Summary {
 }
 
 # --- main -------------------------------------------------------------------
+# winget and npm put programs on the registry PATH only, which this window may predate.
+Update-SessionPath
 Install-Deps
 Find-Source
 Resolve-Target

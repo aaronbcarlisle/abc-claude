@@ -231,18 +231,29 @@ run_script() {
 
 # find_python - set PY to the first of python, python3 that runs.
 find_python() {
+    # The first match may be the Microsoft Store's alias, which only says how to get Python, ahead of a
+    # winget Python: one further along PATH that runs goes first.
     for candidate in python python3; do
-        if have "$candidate" && "$candidate" --version >/dev/null 2>&1; then
-            PY=$candidate
-            return 0
-        fi
+        skipped=0
+        set -f; old_ifs=$IFS; IFS=:
+        for dir in $PATH; do
+            [ -n "$dir" ] && [ -x "$dir/$candidate" ] || continue
+            if "$dir/$candidate" --version >/dev/null 2>&1; then
+                IFS=$old_ifs; set +f
+                [ "$skipped" = 0 ] || PATH=$dir:$PATH
+                PY=$candidate
+                return 0
+            fi
+            skipped=1
+        done
+        IFS=$old_ifs; set +f
     done
     return 1
 }
 
 # missing_dep NAME PKG [ALT] - install a missing required dependency or exit 1.
 missing_dep() {
-    warn "'$1' is not installed - attempting to install it..."
+    info "'$1' is not installed - attempting to install it..."
     if [ "$IS_WINDOWS" = 1 ]; then
         die "Install '$1' (winget, or run install.ps1 from PowerShell), then re-run."
     fi
@@ -256,7 +267,15 @@ install_deps() {
         info "Installed 'git'."
     fi
     if ! find_python; then
-        missing_dep python python3 python
+        if [ "$IS_WINDOWS" = 1 ]; then
+            # python is required, so no ends the run.
+            case "$(ask "Install python? (y/n)" y)" in
+                [Yy]*) winget_install Python.Python.3.13 --scope user </dev/null || : ;;
+                *) die "Install 'python' (winget, or run install.ps1 from PowerShell), then re-run." ;;
+            esac
+        else
+            missing_dep python python3 python
+        fi
         find_python || die "Could not install 'python'. Install it manually and re-run."
         info "Installed 'python'."
     fi
@@ -932,7 +951,7 @@ install_deno() {
 # is only a warning.
 media_tool() {
     tool=$1; winget_id=$2; shift 2
-    warn "'$tool' is not installed - attempting to install it..."
+    info "'$tool' is not installed - attempting to install it..."
     if [ "$IS_WINDOWS" = 1 ]; then set -- winget_install "$winget_id" --scope user; fi
     if "$@" </dev/null; then info "Installed '$tool'."; note_user_dir "$tool"; else warn "Could not install '$tool': the watch plugin needs it."; fi
 }
@@ -986,6 +1005,8 @@ summary() {
 }
 
 # --- main -------------------------------------------------------------------
+# winget and npm put programs on the registry PATH only, which this window may predate.
+if [ "$IS_WINDOWS" = 1 ]; then refresh_path; fi
 install_deps
 find_source
 resolve_target

@@ -12,6 +12,12 @@ import unittest
 import installer_harness as h
 
 
+def store_aliases(sandbox):
+    """python and python3 in bin/ that fail like the Microsoft Store's aliases on a Windows without Python."""
+    for name in ("python", "python3"):
+        h.ft.write_stub(sandbox.bin, name, "exit 49", "exit /b 9009")
+
+
 class InstallerScenarios:
     INTERP = None
 
@@ -583,6 +589,12 @@ class InstallerScenarios:
         self.assertIn("No managed settings found.", result.output)
         self.assertIn("python resolves: Python ", result.output)
 
+    def test_a_python_that_does_not_run_is_passed_over_for_one_that_does(self):
+        store_aliases(self.sb)
+        result = self.install("--yes")
+        self.assertOk(result)
+        self.assertIn("python resolves: Python ", result.output)
+
     def test_managed_settings_reported_with_affected_keys(self):
         managed = self.sb.root / "managed-settings.json"
         managed.write_text(json.dumps({"companyAnnouncements": ["hi"], "statusLine": {"type": "command"},
@@ -744,6 +756,16 @@ class InstallerScenarios:
                 self.assertEqual(len(calls), 1, calls)
                 self.assertIn("winget install --id %s -e --scope user" % winget_id, calls[0])
 
+    @unittest.skipUnless(h.IS_WINDOWS, "winget is Windows only")
+    def test_a_media_tool_that_installs_is_not_a_warning(self):
+        self.enable(watch__claude_video=True)
+        self.sb.fake_tool("winget")
+        self.sb.fake_claude(plugins=["watch@claude-video"])
+        result = self.install("--yes", env=self.sb.env_without("yt-dlp"))
+        self.assertOk(result)
+        self.assertIn("Installed 'yt-dlp'.", result.output)
+        self.assertNotIn("warning(s)", result.output)
+
     @unittest.skipIf(h.IS_WINDOWS, "apt-get and pipx are for Linux")
     def test_media_tools_install_with_apt_and_pipx(self):
         self.enable(watch__claude_video=True)
@@ -878,8 +900,12 @@ class OfferHelpers:
         env = self.sb.new_terminal(self.sb.env_without(*self.hidden(missing)), extra_dirs)
         return self.install(stdin=stdin, env=env)
 
+    def installer_ps_calls(self):
+        """The child PowerShells install.sh started, without its registry PATH reads."""
+        return [c for c in self.sb.ps_calls() if "GetEnvironmentVariable" not in c]
+
     def activity(self):
-        return len(self.sb.tool_calls()), len(self.sb.web_requests()), len(self.sb.ps_calls())
+        return len(self.sb.tool_calls()), len(self.sb.web_requests()), len(self.installer_ps_calls())
 
     def assertSecondRunQuiet(self, missing, extra_dirs=()):
         before = self.activity()
@@ -915,7 +941,7 @@ class OfferHelpers:
         self.assertNotIn("https://claude.ai/install.sh", requests)
         if self.INTERP == "sh":
             # claude.ai/install.sh exits 1 on Git Bash: install.sh runs the PowerShell installer in a child.
-            children = self.sb.ps_calls()
+            children = self.installer_ps_calls()
             self.assertEqual(len(children), 1, children)
             self.assertIn("https://claude.ai/install.ps1", children[0])
             self.assertIn("iex", children[0])
@@ -943,7 +969,7 @@ class OfferHelpers:
         self.assertOk(result)
         self.assertPrompted(result, "claude")
         self.assertEqual(self.sb.web_requests(), [])
-        self.assertEqual(self.sb.ps_calls(), [])
+        self.assertEqual(self.installer_ps_calls(), [])
         self.assertEqual(self.sb.claude_calls(), [])
         self.assertIn("claude is not on PATH - skipping plugin sync.", result.output)
 
@@ -996,6 +1022,15 @@ class OfferHelpers:
                  or name in ("winget", "apt-get")]
         self.assertTrue(reads, self.sb.stdin_reads())
         self.assertEqual([r for r in reads if r[1] != 0], [])
+
+    def test_plugin_installs_do_not_read_the_answers_typed_for_prompts(self):
+        result = self.offer(["deno"], "n\n")
+        self.assertOk(result)
+        self.assertPrompted(result, "deno")
+        reads = [r for r in self.sb.stdin_reads() if r[0] == "claude"]
+        self.assertTrue(reads, self.sb.stdin_reads())
+        self.assertEqual([r for r in reads if r[1] != 0], [])
+        self.assertEqual(self.sb.tool_calls(), [])
 
     def test_end_of_input_takes_the_default_yes(self):
         self.with_manager()
@@ -1158,7 +1193,7 @@ class WindowsOffers(OfferHelpers):
         self.assertPromptedFor(result, "claude", "gh", "node", "dotnet", "deno", allow=("pyright", "csharp"))
         self.assertEqual(self.sb.tool_calls(), [])
         self.assertEqual(self.sb.web_requests(), [])
-        self.assertEqual(self.sb.ps_calls(), [])
+        self.assertEqual(self.installer_ps_calls(), [])
         self.assertIn("Done", result.output)
 
     def test_yes_to_every_offer_installs_each_program_before_the_next_one_uses_it(self):
@@ -1175,6 +1210,22 @@ class WindowsOffers(OfferHelpers):
         for program in ("pyright-langserver", "csharp-ls", "npx"):
             self.assertNotIn("'%s' is not on PATH" % program, result.output)
         self.assertSecondRunQuiet(list(EVERY_OFFER))
+
+    def test_python_from_winget_is_found_behind_the_store_alias(self):
+        store_aliases(self.sb)
+        result = self.offer([], "y\n", env=self.sb.env_without("python", "python3"))
+        self.assertOk(result)
+        self.assertIn("--scope user", self.winget_call("Python.Python.3.13"))
+        self.assertIn("python resolves: Python ", result.output)
+
+    def test_a_program_only_on_the_registry_path_is_not_offered(self):
+        registry_only = self.sb.root / "registry-only"
+        h.ft.write_stub_pair(registry_only, "gh")
+        self.sb.user_path.write_text(str(registry_only), encoding="utf-8")
+        result = self.offer(["gh"], "y\n")
+        self.assertOk(result)
+        self.assertEqual(prompts(result), [], result)
+        self.assertEqual(self.sb.tool_calls(), [])
 
     def test_package_installs_do_not_read_the_answers_typed_for_prompts(self):
         result = self.offer(["gh"], "y\nleft-over answer\nanother one\n")
@@ -1556,6 +1607,11 @@ class StaticChecks(unittest.TestCase):
         self.assertNotIn("You need [Claude Code]", text)
         self.assertNotIn("| Program | Needed for | Install |", text)
         self.assertNotIn("npm install -g pyright", text)
+
+    def test_readme_says_the_machine_wide_windows_installs_ask_for_admin(self):
+        text = (h.REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("never needs admin", text)
+        self.assertIn("UAC", text)
 
     def test_install_ps1_is_ascii_lf_without_bom(self):
         data = (h.REPO_ROOT / "install.ps1").read_bytes()

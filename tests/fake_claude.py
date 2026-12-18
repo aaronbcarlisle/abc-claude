@@ -8,12 +8,15 @@ from the JSON state in FAKE_CLAUDE_STATE:
     {"plugins": ["name@marketplace", ...], "marketplaces": ["name", ...], "fail": [...]}
 
 `fail` lists plugin ids and marketplace sources whose install/add fails.
+An install, add or uninstall reads its stdin and logs the byte count to FAKE_STDIN_LOG.
 Output formats copy Claude Code 2.1.283 (`claude plugin list --json` etc.).
 """
 
 import json
 import os
 import sys
+
+import fake_tool
 
 
 def load_state():
@@ -50,6 +53,9 @@ def main(argv):
     if os.environ.get("FAKE_PATH_LOG"):
         with open(os.environ["FAKE_PATH_LOG"], "a", encoding="utf-8", newline="\n") as f:
             f.write(os.environ["PATH"] + "\n")
+    if os.environ.get("FAKE_STDIN_LOG") and (argv[:2] in (["plugin", "install"], ["plugin", "uninstall"])
+                                             or argv[:3] == ["plugin", "marketplace", "add"]):
+        fake_tool.append("FAKE_STDIN_LOG", "claude %d" % len(fake_tool.read_stdin()))
     state = load_state()
     plugins, markets, fail = state["plugins"], state["marketplaces"], state.get("fail", [])
 
