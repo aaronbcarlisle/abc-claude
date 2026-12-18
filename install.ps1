@@ -171,7 +171,7 @@ function Find-Python {
     foreach ($candidate in @('python', 'python3')) {
         $skipped = $false
         foreach ($cmd in @(Get-Command $candidate -All -CommandType Application -ErrorAction SilentlyContinue)) {
-            if ($exts -notcontains $cmd.Extension) { continue }   # an extensionless file would open, not run
+            if ($exts -notcontains $cmd.Extension) { $skipped = $true; continue }   # an extensionless file would open, not run
             Invoke-Quiet $cmd.Source @('--version') | Out-Null
             if ($script:NativeExit -eq 0) {
                 if ($skipped) { $env:Path = "$(Split-Path -Parent $cmd.Source);$env:Path" }
