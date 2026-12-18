@@ -5,8 +5,8 @@ PATH. Each call is appended to FAKE_TOOL_LOG (version queries are not), and the
 bytes it read from stdin to FAKE_STDIN_LOG. A successful install puts stubs of
 the programs it installs where the real one would, so the installer finds them:
 
-    winget      media tools in bin/; gh, Node.js and the .NET SDK under %ProgramFiles%, with
-                their directories added to the fake registry PATH (FAKE_USER_PATH)
+    winget      media tools in bin/; gh, Node.js and the .NET SDK under %ProgramFiles%, and Python
+                under %LOCALAPPDATA%, with their directories added to the fake registry PATH (FAKE_USER_PATH)
     apt-get     system packages in bin/ (dnf and yum behave the same)
     npm         install -g pyright: under --prefix/bin, or %APPDATA%\\npm without --prefix on Windows
                 and an EACCES failure on Linux; fails when node isn't on PATH
@@ -138,6 +138,10 @@ def winget_install(package):
     elif package == "Microsoft.DotNet.SDK.10":
         write_stub_pair(pf / "dotnet", "dotnet")
         add_user_path(pf / "dotnet", home() / ".dotnet" / "tools")
+    elif package == "Python.Python.3.13":
+        python_dir = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "Python" / "Python313"
+        write_stub_pair(python_dir, "python")
+        add_user_path(python_dir)
 
 
 def npm(args, code):
